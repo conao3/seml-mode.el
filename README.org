@@ -4,7 +4,7 @@
 
 #+html: <p align="center"><strong>Major mode for editing SEML (S-Expression Markup Language) files</strong></p>
 
-#+html: <p align="center"><a href="https://github.com/conao3/seml-mode.el/actions/workflows/test.yml"><img src="https://github.com/conao3/seml-mode.el/actions/workflows/test.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/seml-mode.el" alt="License: AGPL-3.0"></a> <a href="seml-mode.el"><img src="https://img.shields.io/badge/Emacs-27.1%2B-7F5AB6" alt="Emacs 27.1+"></a> <a href="https://github.com/conao3/seml-mode.el/releases"><img src="https://img.shields.io/github/v/tag/conao3/seml-mode.el" alt="Latest tag"></a> <a href="https://github.com/conao3/seml-mode.el/stargazers"><img src="https://img.shields.io/github/stars/conao3/seml-mode.el?style=flat" alt="GitHub stars"></a></p>
+#+html: <p align="center"><a href="https://github.com/conao3/seml-mode.el/actions/workflows/test.yml"><img src="https://github.com/conao3/seml-mode.el/actions/workflows/test.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/seml-mode.el" alt="License: GPL-3.0"></a> <a href="seml-mode.el"><img src="https://img.shields.io/badge/Emacs-27.1%2B-7F5AB6" alt="Emacs 27.1+"></a> <a href="https://github.com/conao3/seml-mode.el/releases"><img src="https://img.shields.io/github/v/tag/conao3/seml-mode.el" alt="Latest tag"></a> <a href="https://github.com/conao3/seml-mode.el/stargazers"><img src="https://img.shields.io/github/stars/conao3/seml-mode.el?style=flat" alt="GitHub stars"></a></p>
 
 #+html: <p align="center"><a href="#overview">Overview</a> | <a href="#installation">Installation</a> | <a href="#api-reference">API Reference</a> | <a href="#contributing">Contributing</a> | <a href="#license">License</a></p>
 
@@ -348,7 +348,7 @@ Contributions are welcome. Please feel free to submit issues and pull requests o
 
 * License
 
-AGPLv3. See [[https://github.com/conao3/seml-mode.el/blob/master/LICENSE][LICENSE]] for details.
+GPLv3. See [[https://github.com/conao3/seml-mode.el/blob/master/LICENSE][LICENSE]] for details.
 
 * Author
 
