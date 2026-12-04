@@ -29,7 +29,7 @@
 ;;; Code:
 
 (eval-when-compile
-  (require 'cl))
+  (require (if (version< emacs-version "24.3") 'cl 'cl-lib)))
 
 (defgroup cort nil
   "Simplify elisp test framework."

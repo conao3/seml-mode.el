@@ -15,57 +15,29 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-all:
+EMACS ?= emacs
+BATCH = $(EMACS) -Q --batch -L . -l scripts/build.el
 
-REPO_USER    := conao3
-PACKAGE_NAME := seml-mode
-REPO_NAME    := seml-mode.el
+.PHONY: all build lint test check deps clean git-hook
 
-EMACS        ?= emacs
-ELS          := $(shell cask files)
+all: check
 
-GIT_HOOKS    := pre-commit
+deps:
+	$(BATCH) -f seml-build-install
 
-##################################################
+build: deps
+	$(BATCH) --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile seml-mode.el
 
-.PHONY: all
+lint: deps
+	$(BATCH) -f seml-build-lint
 
-all: git-hook help
+test: build
+	$(BATCH) -l seml-mode-tests.el -f cort-run-tests -f ert-run-tests-batch-and-exit
 
-git-hook: $(GIT_HOOKS:%=.git/hooks/%)
-
-.git/hooks/%: git-hooks/%
-	cp -a $< $@
-
-help:
-	$(info )
-	$(info Commands)
-	$(info ========)
-	$(info   - make          # Install git-hook to your local .git folder)
-	$(info   - make test     # Test $(PACKAGE_NAME))
-	$(info )
-	$(info Cleaning)
-	$(info ========)
-	$(info   - make clean    # Clean compiled files, docker conf files)
-	$(info )
-	$(info This Makefile required `cask`)
-	$(info See https://github.com/$(REPO_USER)/$(REPO_NAME)#contribution)
-	$(info )
-
-##############################
-
-%.elc: %.el .cask
-	cask exec $(EMACS) -Q --batch -f batch-byte-compile $<
-
-.cask: Cask
-	cask install
-	touch $@
-
-##############################
-
-test: $(ELS:%.el=%.elc)
-	cask exec $(EMACS) -Q --batch -L . -l seml-mode-tests.el -f cort-run-tests
-#	cask exec buttercup -L .
+check: lint test
 
 clean:
-	rm -rf $(ELS:%.el=%.elc) .cask
+	rm -rf seml-mode.elc .elpa
+
+git-hook:
+	cp -a git-hooks/pre-commit .git/hooks/pre-commit

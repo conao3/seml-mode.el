@@ -28,8 +28,7 @@
 
 (load "cort-test")
 (require 'seml-mode)
-
-(defalias 'message 'ignore)
+(require 'ert)
 
 (defmacro seml-expansion (given expect)
   `(:equal ,given ,expect))
@@ -347,8 +346,7 @@
   (:string= (seml-to-string
              (seml-htmlize
               'emacs-lisp-mode
-              (prin1-to-string
-               '(debug.seml footer.seml main.seml))
+              "(debug.seml footer.seml main.seml)"
               nil
               (lambda ()
                 (save-excursion
@@ -399,3 +397,128 @@
 (cort-deftest seml-mode:simple-ignore-beginning-dot
   (:string= (seml-encode-sexp-from-seml '(h1 (".class") "s"))
            "<h1 class=\"class\">s</h1>"))
+
+(ert-deftest seml-mode-repeat-setup ()
+  (with-temp-buffer
+    (setq buffer-file-name "sample.seml")
+    (insert "'(body nil\n(p nil \"Hello\")\n"
+            " (area-highlight nil)\n( option nil \"Blue\"))")
+    (set-auto-mode)
+    (should (eq major-mode 'seml-mode))
+    (dotimes (_ 2)
+      (indent-region (point-min) (point-max))
+      (should (equal (buffer-string)
+                     "'(body nil\n   (p nil \"Hello\")\n   (area-highlight nil)\n   ( option nil \"Blue\"))"))
+      (font-lock-ensure)
+      (goto-char (point-min))
+      (search-forward "body")
+      (should (eq (get-text-property (match-beginning 0) 'face)
+                  'font-lock-keyword-face))
+      (search-forward "area-highlight")
+      (should-not (get-text-property (match-beginning 0) 'face))
+      (search-forward "option")
+      (should (eq (get-text-property (match-beginning 0) 'face)
+                  'font-lock-keyword-face))
+      (seml-mode))))
+
+(ert-deftest seml-encoding-html-content ()
+  (let* ((source "<p title='&quot; &amp;'>See <em>this</em> &amp; &lt;x&gt;.</p>")
+         (dom (seml-encode-string-from-html source))
+         (html (seml-encode-sexp-from-seml dom)))
+    (should (string-match-p
+             (regexp-quote
+              "<p title=\"&quot; &amp;\">See <em>this</em> &amp; &lt;x&gt;.</p>")
+             html))
+    (should (equal (seml-encode-string-from-html html) dom)))
+  (should (equal (seml-encode-sexp-from-seml '(select nil
+                                               (option ((value . "b")) "Blue")))
+                 "<select><option value=\"b\">Blue</option></select>"))
+  (should (equal (seml-encode-sexp-from-seml '(video nil
+                                               (source ((src . "clip.mp4")))
+                                               (track ((src . "subs.vtt")))))
+                 "<video>\n  <source src=\"clip.mp4\">\n  <track src=\"subs.vtt\">\n</video>"))
+  (should (string-match-p (regexp-quote "x < 3 && x > 0")
+                          (seml-encode-sexp-from-seml
+                           '(script nil "let ok = x < 3 && x > 0;")))))
+
+(ert-deftest seml-replace-region-commands ()
+  (with-temp-buffer
+    (insert "prefix\n<p>Example</p>\nsuffix")
+    (goto-char (point-min))
+    (forward-line 1)
+    (let ((beg (point))
+          (end (line-end-position)))
+      (push-mark end t t)
+      (let ((transient-mark-mode t))
+        (call-interactively #'seml-replace-region-from-html))
+      (should (eq (char-after beg) ?'))
+      (seml-replace-region-from-seml beg (point))
+      (should (string-prefix-p "prefix\n<!DOCTYPE html>" (buffer-string)))
+      (should (string-match-p "<p>Example</p>" (buffer-string)))
+      (should (string-suffix-p "\nsuffix" (buffer-string)))))
+  (with-temp-buffer
+    (insert "(")
+    (should-error (seml-replace-region-from-seml (point-min) (point-max)))
+    (should (equal (buffer-string) "("))))
+
+(ert-deftest seml-file-converters-clean-up-and-resolve-imports ()
+  (let* ((directory (make-temp-file "seml-test-" t))
+         (html-file (expand-file-name "page.html" directory))
+         (seml-file (expand-file-name "page.seml" directory))
+         (part-file (expand-file-name "part.seml" directory)))
+    (unwind-protect
+        (progn
+          (with-temp-file html-file (insert "<p>Example</p>"))
+          (with-temp-file seml-file (insert "(seml-import \"part.seml\")"))
+          (with-temp-file part-file (insert "'(p nil \"Example\")"))
+          (let ((buffers (buffer-list)))
+            (should (seml-encode-file-from-html html-file))
+            (should (equal (seml-encode-file-from-seml seml-file) "<p>Example</p>"))
+            (should-error (seml-encode-file-from-seml
+                           (expand-file-name "missing.seml" directory)))
+            (should (equal (buffer-list) buffers)))
+          (with-temp-buffer
+            (setq buffer-file-name seml-file)
+            (insert-file-contents seml-file)
+            (seml-replace-region-from-seml (point-min) (point-max))
+            (should (string-match-p "<p>Example</p>" (buffer-string)))))
+      (delete-directory directory t))))
+
+(ert-deftest seml-preview-repeat-and-cleanup ()
+  (let ((httpd-host 'local)
+        (httpd-port 0)
+        (direct (generate-new-buffer "seml preview.seml"))
+        (live (generate-new-buffer "seml live.seml")))
+    (unwind-protect
+        (progn
+          (with-current-buffer direct
+            (insert "'(p nil \"Example\")")
+            (seml-mode)
+            (seml-httpd-serve-mode 1)
+            (seml-httpd-serve-mode 1)
+            (let (output)
+              (cl-letf (((symbol-function 'httpd-send-header)
+                         (lambda (_proc _mime _status)
+                           (setq output (buffer-string)))))
+                (funcall (httpd-get-servlet "/seml-mode/seml preview.seml") nil))
+              (should (equal output "<p>Example</p>"))))
+          (with-current-buffer live
+            (insert "'(p nil \"Live\")")
+            (seml-mode)
+            (impatient-mode 1)
+            (setq-local imp-user-filter #'ignore)
+            (seml-impatient-mode 1)
+            (seml-impatient-mode 1)
+            (should (equal (with-output-to-string
+                             (funcall imp-user-filter (current-buffer)))
+                           "<p>Live</p>")))
+          (kill-buffer direct)
+          (should (process-live-p (get-process "httpd")))
+          (should-not (fboundp 'httpd/seml-mode/seml\ preview.seml))
+          (with-current-buffer live
+            (seml-impatient-mode -1)
+            (should impatient-mode)
+            (should (eq imp-user-filter #'ignore)))
+          (should-not (process-live-p (get-process "httpd"))))
+      (when (buffer-live-p direct) (kill-buffer direct))
+      (when (buffer-live-p live) (kill-buffer live)))))

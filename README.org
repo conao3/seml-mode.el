@@ -34,7 +34,7 @@ The two files below represent the same structure. SEML is concise and intuitive 
 #+end_src
 
 #+begin_src seml
-  (html ((lang . "en"))
+  '(html ((lang . "en"))
     (head nil
       (meta ((charset . "utf-8")))
       (title nil "sample page")
@@ -66,15 +66,15 @@ The basic syntax is straightforward:
 
 #+begin_src emacs-lisp
   (cort-deftest seml-mode:/simple-jade
-    (:string= (seml-decode-seml-from-sexp '(h1 ("#header.class1.class2") "sample"))
+    (:string= (seml-encode-sexp-from-seml '(h1 ("#header.class1.class2") "sample"))
               "<h1 id=\"header\" class=\"class1 class2\">sample</h1>"))
 
   (cort-deftest seml-mode:/simple-jade2
-    (:string= (seml-decode-seml-from-sexp '(h1 ("#header.class1") "sample"))
+    (:string= (seml-encode-sexp-from-seml '(h1 ("#header.class1") "sample"))
               "<h1 id=\"header\" class=\"class1\">sample</h1>"))
 
   (cort-deftest seml-mode:/simple-jade3
-    (:string= (seml-decode-seml-from-sexp '(h1 ("class1") "sample"))
+    (:string= (seml-encode-sexp-from-seml '(h1 ("class1") "sample"))
               "<h1 class=\"class1\">sample</h1>"))
 #+end_src
 
@@ -84,7 +84,7 @@ Since SEML is just Elisp, you can generate content programmatically. Pass any SE
 
 #+begin_src emacs-lisp
   (cort-deftest seml-mode:/simple-ul
-    (:string= (seml-decode-seml-from-sexp
+    (:string= (seml-encode-sexp-from-seml
                `(ul nil
                     ,@(mapcar (lambda (x)
                                `(li nil ,(format "item-%s" x)))
@@ -159,27 +159,27 @@ The mode automatically activates for =.seml= files. For custom extensions, add:
         script noscript
         body section nav article aside hgroup header footer address
         h1 h2 h3 h4 h5 h6
-        p hr pre backquote ol ul li
+        p hr pre blockquote backquote ol ul li
         dl dt dd figure figcaption div main
         a em strong small s cite q dfn addr time code var
-        samp kbd sub sup i b mark ruby rt rpbdo span br wbr
+        samp kbd sub sup i b mark ruby rt rp bdo rpbdo span br wbr
         ins del
         img iframe embed object param
         video audio source canvas map area
         table caption colgroup col tbody thead tfoot tr td th
         form fieldset legend label input button select
         datalist optgroup option textarea keygen output progress meter
-        details summary command menu
+        details summary command menu dialog template slot search track picture
 
         ;; libxml-parse keywords
         comment top))
   #+end_src
 
-- =seml-html-single-tags= - Self-closing tags:
+- =seml-html-single-tags= - HTML void elements:
 
   #+begin_src emacs-lisp
     (defconst seml-html-single-tags
-      '(base link meta img br area param hr col option input wbr))
+      '(area base br col embed hr img input link meta param source track wbr))
   #+end_src
 
 ** Macros
@@ -199,11 +199,11 @@ The mode automatically activates for =.seml= files. For custom extensions, add:
 
 *** Decode Functions (SEML to HTML)
 
-- =(seml-decode-region-from-seml start end &optional doctype)=
-- =(seml-decode-sexp-from-seml sexp &optional doctype)=
-- =(seml-decode-string-from-seml str &optional doctype)=
-- =(seml-decode-buffer-from-seml &optional buf doctype)=
-- =(seml-decode-file-from-seml filepath &optional doctype)=
+- =(seml-encode-region-from-seml start end &optional doctype)=
+- =(seml-encode-sexp-from-seml sexp &optional doctype)=
+- =(seml-encode-string-from-seml str &optional doctype)=
+- =(seml-encode-buffer-from-seml &optional buf doctype)=
+- =(seml-encode-file-from-seml filepath &optional doctype)=
 
 *** Region Replace Functions
 
@@ -343,6 +343,8 @@ The mode automatically activates for =.seml= files. For custom extensions, add:
 - [[https://github.com/conao3/leaf-browser.el][leaf-browser.el]] - Web browser frontend for Emacs customize-mode with [[https://github.com/conao3/leaf.el][leaf.el]]
 
 * Contributing
+
+Run =make check= to byte-compile the package, run package-lint and checkdoc, and run the test suite.
 
 Contributions are welcome. Please feel free to submit issues and pull requests on GitHub.
 

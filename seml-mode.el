@@ -1,4 +1,4 @@
-;;; seml-mode.el --- Major-mode for SEML, S-Expression Markup Language, file  -*- lexical-binding: t; -*-
+;;; seml-mode.el --- Edit S-expression markup  -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2019  Naoya Yamashita
 
@@ -32,7 +32,7 @@
 ;; SEML is *short* and *easy to understand* for Lisp hacker.
 
 ;; #+begin_src seml
-;;   (html ((lang . "en"))
+;;   '(html ((lang . "en"))
 ;;     (head nil
 ;;       (meta ((charset . "utf-8")))
 ;;       (title nil "sample page")
@@ -68,6 +68,9 @@
 
 ;;; Code:
 
+(require 'cl-lib)
+(require 'seq)
+(require 'url-util)
 (require 'elisp-mode)                  ; seml-mode is a derivative of elisp-mode
 (require 'htmlize)                     ; Embed code with each fontlock
 (require 'web-mode)                    ; well-indent html by web-mode
@@ -92,26 +95,28 @@
     script noscript
     body section nav article aside hgroup header footer address
     h1 h2 h3 h4 h5 h6
-    p hr pre backquote ol ul li
+    p hr pre blockquote backquote ol ul li
     dl dt dd figure figcaption div main
     a em strong small s cite q dfn addr time code var
-    samp kbd sub sup i b mark ruby rt rpbdo span br wbr
+    samp kbd sub sup i b mark ruby rt rp bdo rpbdo span br wbr
     ins del
     img iframe embed object param
     video audio source canvas map area
     table caption colgroup col tbody thead tfoot tr td th
     form fieldset legend label input button select
     datalist optgroup option textarea keygen output progress meter
-    details summary command menu
+    details summary command menu dialog template slot search track picture
 
     ;; libxml-parse keywords
     comment top))
 
 (defconst seml-mode-keywords-regexp
-  (rx-to-string `(or ,@(mapcar #'symbol-name seml-mode-keywords))))
+  (regexp-opt (mapcar #'symbol-name seml-mode-keywords) 'symbols)
+  "Regexp matching a complete SEML tag symbol.")
 
 (defconst seml-html-single-tags
-  '(base link meta img br area param hr col option input wbr))
+  '(area base br col embed hr img input link meta param source track wbr)
+  "HTML tags that have no end tag.")
 
 
 ;;; functions
@@ -206,8 +211,7 @@ This function is seml version of `pp'."
 (defun seml-xpath (xpath sexp &optional without-top)
   "Get element at XPATH like specification from seml SEXP.
 When WITHOUT-TOP is nonnil, return SEML sexp without top tag.
-XPATH is now supported below forms
-- '(top html body pre)"
+XPATH is a list of tag symbols, such as (top html body pre)."
   (declare (indent 1))
   (let ((fn) (result) (current))
     (setq fn (lambda (dom)
@@ -259,13 +263,13 @@ optional:
           (with-current-buffer source-buf
             (insert codestr)
             (funcall majormode)
-            (font-lock-ensure)
             (when formatfn
               (funcall formatfn))
             (unless noindentp
               (condition-case nil
                   (indent-region (point-min) (point-max))
-                (scan-error nil))))
+                (scan-error nil)))
+            (font-lock-ensure))
           (setq htmlize-buf (htmlize-buffer source-buf))
           (setq result (seml-encode-buffer-from-html htmlize-buf)))
       (kill-buffer source-buf)
@@ -276,12 +280,10 @@ optional:
 ;;;###autoload
 (defun seml-import (path)
   "Import external seml file at `seml-import-dir'/PATH."
-  (let ((path path))
-    (eval
-     (read
-      (with-temp-buffer
-        (insert-file-contents (expand-file-name path seml-import-dir))
-        (buffer-substring-no-properties (point-min) (point-max)))))))
+  (eval
+   (with-temp-buffer
+     (insert-file-contents (expand-file-name path seml-import-dir))
+     (read (current-buffer)))))
 
 ;;;###autoload
 (defun seml-expand-url (path baseurl)
@@ -295,33 +297,19 @@ optional:
 (defun seml-encode-region-from-html (start end)
   "Return SEML sexp encoded from region from START to END."
   (interactive "r")
-  (let ((fn) (prep))
-    (setq fn (lambda (x)
-               (cond
-                (prep
-                 (cond
-                  ((and (consp x) (not (seml-pairp x)))
-                   `(,(mapcan fn x)))
-                  (t
-                   `(,x))))
-                ((and (consp x) (eq (car x) 'pre) (not (seml-pairp x)))
-                 (prog2
-                     (setq prep t)
-                     (cond
-                      ((and (consp x) (not (seml-pairp x)))
-                       `(,(mapcan fn x)))
-                      ((stringp x)
-                       (when (string-match-p "[[:graph:]]" x) `(,x)))
-                      (t
-                       `(,x)))
-                   (setq prep nil)))
-                ((and (consp x) (not (seml-pairp x)))
-                 `(,(mapcan fn x)))
-                ((stringp x)
-                 (when (string-match-p "[[:graph:]]" x) `(,x)))
-                (t
-                 `(,x)))))
-    (mapcan fn (libxml-parse-html-region start end))))
+  (cl-labels ((convert (node preserve-whitespace)
+                (cond
+                 ((and (consp node) (not (seml-pairp node)))
+                  (list (mapcan (lambda (child)
+                                  (convert child (or preserve-whitespace
+                                                     (eq (car node) 'pre))))
+                                node)))
+                 ((or preserve-whitespace
+                      (not (stringp node))
+                      (string-match-p "[[:graph:]]" node))
+                  (list node)))))
+    (mapcan (lambda (node) (convert node nil))
+            (libxml-parse-html-region start end))))
 
 ;;;###autoload
 (defun seml-encode-string-from-html (str)
@@ -340,10 +328,9 @@ If omit BUF, use `current-buffer'."
 ;;;###autoload
 (defun seml-encode-file-from-html (filepath)
   "Return SEML sexp encoded from html file located in FILEPATH."
-  (let ((buf (generate-new-buffer " *seml-encode*")))
-    (with-current-buffer buf
-      (insert-file-contents filepath))
-    (seml-encode-buffer-from-html buf)))
+  (with-temp-buffer
+    (insert-file-contents filepath)
+    (seml-encode-buffer-from-html)))
 
 
 ;;; decode
@@ -352,71 +339,73 @@ If omit BUF, use `current-buffer'."
 (defun seml-encode-region-from-seml (start end &optional doctype)
   "Return HTML string from buffer region at START to END.
 If gives DOCTYPE, concat DOCTYPE at head."
-  (seml-encode-string-from-seml (buffer-substring-no-properties start end) doctype))
+  (let ((seml-import-dir (if buffer-file-name
+                             (file-name-directory buffer-file-name)
+                           seml-import-dir)))
+    (seml-encode-string-from-seml
+     (buffer-substring-no-properties start end) doctype)))
+
+(defun seml--escape-html (text &optional attribute)
+  "Escape HTML in TEXT, including quotes when ATTRIBUTE is non-nil."
+  (replace-regexp-in-string
+   (if attribute "[&<>\"]" "[&<>]")
+   (lambda (character)
+     (cdr (assoc character '(("&" . "&amp;") ("<" . "&lt;")
+                             (">" . "&gt;") ("\"" . "&quot;")))))
+   text t t))
 
 ;;;###autoload
 (defun seml-encode-sexp-from-seml (sexp &optional doctype)
   "Return HTML decoded from seml SEXP.
 If gives DOCTYPE, concat DOCTYPE at head."
-  (let ((prop--fn (lambda (x)
-                    (when x (format " %s=\"%s\"" (car x) (cdr x)))))
-        (jade--fn (lambda (x)
-                    (if (not (stringp x))
-                        `(,x)
-                      (let ((elms (split-string x "\\."))
-                            (ret))
-                        (when (string-match (rx bos "#" (group (* any))) (car elms))
-                          (push `(id . ,(match-string 1 (car elms)))
-                                ret)
-                          (pop elms))
-                        (when (and elms (string= (car elms) ""))
-                          (pop elms))
-                        (when elms
-                          (push `(class . ,(mapconcat #'identity elms " "))
-                                ret))
-                        (nreverse ret)))))
-        (decode-fn) (prep))
-    (setq decode-fn
-          (lambda (dom)
-            (if (atom dom)
-                dom
-              (let* ((tag  (pop dom))
-                     (prop (mapcan jade--fn (pop dom)))
-                     (rest dom)
-                     (tagname (symbol-name tag)))
-                (cond
-                 (prep
-                  (format "%s%s%s"
-                          (format "<%s%s>" tagname (mapconcat prop--fn prop ""))
-                          (mapconcat decode-fn rest "")
-                          (format "</%s>" tagname)))
-                 ((eq tag 'pre)
-                  (prog2
-                      (setq prep t)
-                      (format "%s%s%s"
-                              (format "<%s%s>" tagname (mapconcat prop--fn prop ""))
-                              (mapconcat decode-fn rest "")
-                              (format "</%s>" tagname))
-                    (setq prep nil)))
-                 ((eq tag 'top)
-                  (format "%s"
-                          (mapconcat decode-fn rest "\n")))
-                 ((eq tag 'comment)
-                  (format "<!--%s-->"
-                          (mapconcat decode-fn rest "\n")))
-                 ((memq tag seml-html-single-tags)
-                  (format "%s"
-                          (format "<%s%s>" tagname (mapconcat prop--fn prop ""))))
-                 (t
-                  (format "%s%s%s%s%s"
-                          (format "<%s%s>" tagname (mapconcat prop--fn prop ""))
-                          (if (< 1 (length rest)) "\n" "")
-                          (mapconcat decode-fn rest "\n")
-                          (if (< 1 (length rest)) "\n" "")
-                          (format "</%s>" tagname))))))))
+  (cl-labels
+      ((attribute (pair)
+         (when pair
+           (format " %s=\"%s\"" (car pair)
+                   (seml--escape-html (format "%s" (cdr pair)) t))))
+       (expand-attribute (value)
+         (if (not (stringp value))
+             (list value)
+           (let ((parts (split-string value "\\.")) id)
+             (when (string-prefix-p "#" (car parts))
+               (setq id (substring (pop parts) 1)))
+             (when (equal (car parts) "")
+               (pop parts))
+             (append (when id (list (cons 'id id)))
+                     (when parts
+                       (list (cons 'class (mapconcat #'identity parts " "))))))))
+       (render (node preserve-whitespace raw-text)
+         (if (atom node)
+             (if (and (stringp node) (not raw-text))
+                 (seml--escape-html node)
+               node)
+           (let* ((tag (car node))
+                  (attrs (cadr node))
+                  (children (cddr node))
+                  (open (format "<%s%s>" tag
+                                (mapconcat #'attribute
+                                           (mapcan #'expand-attribute attrs) ""))))
+             (cond
+              ((eq tag 'top)
+               (mapconcat (lambda (child) (render child nil nil)) children "\n"))
+              ((eq tag 'comment)
+               (format "<!--%s-->" (mapconcat #'identity children "\n")))
+              ((memq tag seml-html-single-tags) open)
+              (t
+               (let* ((raw-text (memq tag '(script style)))
+                      (preserve-whitespace (or preserve-whitespace raw-text
+                                               (eq tag 'pre)))
+                      (multiline (and (cdr children) (not preserve-whitespace)
+                                      (not (seq-some #'stringp children))))
+                      (separator (if multiline "\n" "")))
+                 (concat open separator
+                         (mapconcat (lambda (child)
+                                      (render child preserve-whitespace raw-text))
+                                    children separator)
+                         separator (format "</%s>" tag)))))))))
     (with-temp-buffer
-      (and doctype (insert doctype "\n"))
-      (insert (funcall decode-fn sexp))
+      (when doctype (insert doctype "\n"))
+      (insert (render sexp nil nil))
       (web-mode)
       (let ((web-mode-markup-indent-offset 2))
         (indent-region (point-min) (point-max)))
@@ -433,95 +422,155 @@ If gives DOCTYPE, concat DOCTYPE at head."
   "Return HTML string decode from BUF.
 If gives DOCTYPE, concat DOCTYPE at head."
   (with-current-buffer (or buf (current-buffer))
-    (let ((seml-import-dir (or (and (buffer-file-name)
-                                    (directory-file-name
-                                     (file-name-directory (buffer-file-name))))
-                               seml-import-dir)))
-      (seml-encode-string-from-seml (buffer-string) doctype))))
+    (seml-encode-region-from-seml (point-min) (point-max) doctype)))
 
 ;;;###autoload
 (defun seml-encode-file-from-seml (filepath &optional doctype)
   "Return HTML string decoded from seml file located in FILEPATH.
 If gives DOCTYPE, concat DOCTYPE at head."
-  (let ((buf (generate-new-buffer " *seml-decode*")))
-    (with-current-buffer buf
-      (insert-file-contents filepath))
-    (seml-encode-buffer-from-seml buf doctype)))
+  (with-temp-buffer
+    (setq buffer-file-name (expand-file-name filepath))
+    (insert-file-contents buffer-file-name)
+    (seml-encode-buffer-from-seml nil doctype)))
 
 
 ;;; replace
 
 ;;;###autoload
 (defun seml-replace-region-from-html (beg end)
-  "Replace buffer string HTML to SEML in BEG to END.."
+  "Replace the HTML between BEG and END with a SEML expression."
   (interactive "r")
-  (let ((content (buffer-substring-no-properties beg end)))
-    (funcall region-extract-function 'delete-only)
-    (insert (seml-to-string (seml-encode-string-from-html content)))))
+  (let ((content (seml-to-string (seml-encode-region-from-html beg end))))
+    (atomic-change-group
+      (delete-region beg end)
+      (goto-char beg)
+      (insert "'" content))))
 
 ;;;###autoload
 (defun seml-replace-region-from-seml (beg end)
-  "Replace buffer string SEML to HTML in BEG to END."
+  "Replace the SEML expression between BEG and END with HTML."
   (interactive "r")
-  (let ((content (buffer-substring-no-properties beg end)))
-    (funcall region-extract-function 'delete-only)
-    (insert
-     (seml-encode-string-from-seml content "<!DOCTYPE html>"))))
+  (let ((content (seml-encode-region-from-seml beg end "<!DOCTYPE html>")))
+    (atomic-change-group
+      (delete-region beg end)
+      (goto-char beg)
+      (insert content))))
 
 
 ;;; Httpd integration
 
-(defvar seml-httpd-before-enabled nil)
+(defvar seml--preview-count 0)
+(defvar seml--preview-server nil)
+
+(defun seml--preview-acquire ()
+  "Start the preview server and register a user."
+  (unless (process-live-p (get-process "httpd"))
+    (httpd-start)
+    (setq seml--preview-server (get-process "httpd")))
+  (cl-incf seml--preview-count))
+
+(defun seml--preview-release ()
+  "Unregister a user and stop the preview server when unused."
+  (cl-decf seml--preview-count)
+  (when (zerop seml--preview-count)
+    (when (and seml--preview-server
+               (eq seml--preview-server (get-process "httpd")))
+      (httpd-stop))
+    (setq seml--preview-server nil)))
+
+(defvar-local seml--httpd-servlet nil)
+
+(defun seml--httpd-disable ()
+  "Remove the servlet for the current buffer."
+  (when seml--httpd-servlet
+    (fmakunbound seml--httpd-servlet)
+    (setq seml--httpd-servlet nil)
+    (remove-hook 'kill-buffer-hook #'seml--httpd-disable t)
+    (remove-hook 'change-major-mode-hook #'seml--httpd-disable t)
+    (seml--preview-release)))
 
 (define-minor-mode seml-httpd-serve-mode
-  "Serves the seml buffer over HTTP using `httpd'."
+  "Serve rendered SEML over HTTP using `simple-httpd'."
   :group 'seml
   :lighter " seml-httpd"
   (if seml-httpd-serve-mode
-      (let ((url (if (string-match "index\\.seml" (buffer-name))
-                     (url-encode-url "seml-mode")
-                   (url-encode-url (format "seml-mode/%s" (buffer-name))))))
-        (setq seml-httpd-before-enabled (httpd-running-p))
-        (unless seml-httpd-before-enabled (httpd-start))
-        (eval
-         `(defservlet* ,(intern url) text/html ()
-            (insert (seml-decode-seml-from-buffer (get-buffer ,(buffer-name))))))
-        (message "Now localhost:%s/%s served!" httpd-port url))
-    (unless seml-httpd-before-enabled (httpd-stop))))
+      (unless seml--httpd-servlet
+        (condition-case err
+            (let* ((buffer (current-buffer))
+                   (path (if (equal (buffer-name) "index.seml")
+                             "seml-mode"
+                           (concat "seml-mode/" (buffer-name))))
+                   (servlet (intern (concat "httpd/" path))))
+              (when (fboundp servlet)
+                (user-error "Preview already registered for %s" path))
+              (seml--preview-acquire)
+              (fset servlet
+                    (lambda (proc &rest _request)
+                      (with-temp-buffer
+                        (insert (seml-encode-buffer-from-seml buffer))
+                        (httpd-send-header proc "text/html; charset=utf-8" 200))))
+              (setq seml--httpd-servlet servlet)
+              (add-hook 'kill-buffer-hook #'seml--httpd-disable nil t)
+              (add-hook 'change-major-mode-hook #'seml--httpd-disable nil t)
+              (message "Serving http://localhost:%s/%s" httpd-port
+                       (url-encode-url path)))
+          (error
+           (setq seml-httpd-serve-mode nil)
+           (signal (car err) (cdr err)))))
+    (seml--httpd-disable)))
 
 
 ;;; Impatient-mode integration
 
 (defvar-local seml-impatient-before-enabled nil)
 (defvar-local seml-impatient-before-user-filter nil)
+(defvar-local seml--impatient-active nil)
+
+(defun seml--impatient-render (buffer)
+  "Print HTML rendered from BUFFER for `impatient-mode'."
+  (princ
+   (condition-case err
+       (seml-encode-buffer-from-seml buffer)
+     (error
+      (seml-encode-sexp-from-seml
+       `(html nil
+              (body nil
+                    (h1 nil ,(format "Parse error: %s" (error-message-string err)))
+                    (pre nil ,(with-output-to-string (backtrace))))))))))
+
+(defun seml--impatient-disable ()
+  "Restore `impatient-mode' settings for the current buffer."
+  (when seml--impatient-active
+    (setq seml--impatient-active nil)
+    (remove-hook 'kill-buffer-hook #'seml--impatient-disable t)
+    (remove-hook 'change-major-mode-hook #'seml--impatient-disable t)
+    (unless seml-impatient-before-enabled
+      (impatient-mode -1))
+    (setq-local imp-user-filter seml-impatient-before-user-filter)
+    (seml--preview-release)))
 
 (define-minor-mode seml-impatient-mode
-  "Serves the seml buffer over HTTP using `impatient-mode'."
+  "Serve rendered SEML live over HTTP using `impatient-mode'."
   :group 'seml
   :lighter " seml-imp"
   (if seml-impatient-mode
-      (progn
-        (setq seml-httpd-before-enabled (httpd-running-p))
-        (unless seml-httpd-before-enabled (httpd-start))
-        (setq-local seml-impatient-before-enabled impatient-mode)
-        (impatient-mode +1)
-        (setq-local seml-impatient-before-user-filter imp-user-filter)
-        (setq-local imp-user-filter
-                    (lambda (buffer)
-                      (let ((str (condition-case err
-                                     (seml-encode-buffer-from-seml buffer)
-                                   (error
-                                    (seml-encode-sexp-from-seml
-                                     `(html nil
-                                            (body nil
-                                                  (h1 nil ,(format "Parse error: %s" (prin1-to-string err)))
-                                                  (pre nil ,(with-output-to-string
-                                                              (backtrace))))))))))
-                        (princ str))))
-        (message "Now localhost:%s/imp/live/%s served!" httpd-port (buffer-name)))
-    (unless seml-httpd-before-enabled (httpd-stop))
-    (impatient-mode (if seml-impatient-before-enabled 1 -1))
-    (setq-local imp-user-filter seml-impatient-before-user-filter)))
+      (unless seml--impatient-active
+        (condition-case err
+            (seml--preview-acquire)
+          (error
+           (setq seml-impatient-mode nil)
+           (signal (car err) (cdr err))))
+        (setq seml-impatient-before-enabled impatient-mode
+              seml-impatient-before-user-filter imp-user-filter
+              seml--impatient-active t)
+        (unless impatient-mode
+          (impatient-mode 1))
+        (setq-local imp-user-filter #'seml--impatient-render)
+        (add-hook 'kill-buffer-hook #'seml--impatient-disable nil t)
+        (add-hook 'change-major-mode-hook #'seml--impatient-disable nil t)
+        (message "Serving http://localhost:%s/imp/live/%s/" httpd-port
+                 (url-hexify-string (buffer-name))))
+    (seml--impatient-disable)))
 
 
 ;;; Main
@@ -539,28 +588,10 @@ If gives DOCTYPE, concat DOCTYPE at head."
 ;;;###autoload
 (add-to-list 'interpreter-mode-alist '("seml" . seml-mode))
 
-;; (defvar seml-font-lock-keywords
-;;   `(,(eval `(rx "(" (group (regexp ,seml-mode-keywords-regexp)) (* not-wordchar)
-;;                 (or
-;;                  (group "nil")
-;;                  ;; (group "(" (+
-;;                  ;;             (group (* not-wordchar)
-;;                  ;;                    "(" (group (+? any)) "." (+? any) ")"
-;;                  ;;                    (* not-wordchar)))
-;;                  ;;        ")")
-;;                  )))
-;;     (1 font-lock-keyword-face)
-;;     (2 font-lock-constant-face)
-;;     ;; (5 font-lock-constant-face t)
-;;     ))
-;;
-;; (font-lock-add-keywords 'seml-mode seml-font-lock-keywords)
-(font-lock-add-keywords 'seml-mode
-                        `((,(eval
-                             `(rx "(" (group
-                                       (regexp ,seml-mode-keywords-regexp)
-                                       not-wordchar)))
-                           (1 font-lock-keyword-face nil nil))))
+(font-lock-add-keywords
+ 'seml-mode
+ `((,(concat "([[:blank:]]*\\(" seml-mode-keywords-regexp "\\)")
+    (1 font-lock-keyword-face))))
 
 (provide 'seml-mode)
 
