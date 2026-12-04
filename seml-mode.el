@@ -189,9 +189,9 @@ at INDENT-POINT on STATE.  see original function `lisp-indent-function'."
               (forward-sexp)
               (forward-sexp))
             (skip-chars-forward ") ")
+            (delete-horizontal-space t)
             (insert "\n"))
         (scan-error nil)))
-    (delete-trailing-whitespace)
     (seml-mode)
     (indent-sexp)
     (buffer-substring-no-properties (point-min) (point-max))))
@@ -293,23 +293,40 @@ optional:
 
 ;;; encode
 
+(defun seml--inline-element-p (node)
+  "Return non-nil if NODE is an inline HTML element."
+  (and (consp node)
+       (symbolp (car node))
+       (or (memq (car node)
+                 '(a abbr area audio b bdi bdo br button canvas cite code data
+                   datalist del dfn em embed i iframe img input ins kbd label
+                   map mark math meter noscript object output picture progress
+                   q rp rt ruby s samp select slot small span strong sub sup svg
+                   textarea time u var video wbr))
+           (string-match-p "-" (symbol-name (car node))))))
+
 ;;;###autoload
 (defun seml-encode-region-from-html (start end)
   "Return SEML sexp encoded from region from START to END."
   (interactive "r")
-  (cl-labels ((convert (node preserve-whitespace)
-                (cond
-                 ((and (consp node) (not (seml-pairp node)))
-                  (list (mapcan (lambda (child)
-                                  (convert child (or preserve-whitespace
-                                                     (eq (car node) 'pre))))
-                                node)))
-                 ((or preserve-whitespace
-                      (not (stringp node))
-                      (string-match-p "[[:graph:]]" node))
-                  (list node)))))
-    (mapcan (lambda (node) (convert node nil))
-            (libxml-parse-html-region start end))))
+  (cl-labels
+      ((convert (node preserve-whitespace)
+         (let* ((tag (car node))
+                (children (cddr node))
+                (preserve-whitespace
+                 (or preserve-whitespace (memq tag '(pre textarea))))
+                (keep-text (or preserve-whitespace
+                               (seq-some #'seml--inline-element-p children))))
+           `(,tag ,(cadr node)
+                  ,@(cl-loop for child in children
+                             if (consp child)
+                             collect (convert child preserve-whitespace)
+                             else when (or keep-text (not (stringp child))
+                                           (string-match-p "[[:graph:]]" child))
+                             collect child)))))
+    (let ((dom (libxml-parse-html-region start end)))
+      (when dom
+        (convert dom nil)))))
 
 ;;;###autoload
 (defun seml-encode-string-from-html (str)
@@ -382,33 +399,48 @@ If gives DOCTYPE, concat DOCTYPE at head."
            (let* ((tag (car node))
                   (attrs (cadr node))
                   (children (cddr node))
+                  (inline-children
+                   (seq-some #'seml--inline-element-p children))
                   (open (format "<%s%s>" tag
                                 (mapconcat #'attribute
                                            (mapcan #'expand-attribute attrs) ""))))
              (cond
               ((eq tag 'top)
-               (mapconcat (lambda (child) (render child nil nil)) children "\n"))
+               (mapconcat (lambda (child) (render child nil nil))
+                          children (if inline-children "" "\n")))
               ((eq tag 'comment)
                (format "<!--%s-->" (mapconcat #'identity children "\n")))
               ((memq tag seml-html-single-tags) open)
               (t
                (let* ((raw-text (memq tag '(script style)))
                       (preserve-whitespace (or preserve-whitespace raw-text
-                                               (eq tag 'pre)))
-                      (multiline (and (cdr children) (not preserve-whitespace)
+                                               (memq tag '(pre textarea))))
+                      (multiline (and (cdr children)
+                                      (not preserve-whitespace)
+                                      (not inline-children)
                                       (not (seq-some #'stringp children))))
-                      (separator (if multiline "\n" "")))
+                      (separator (if multiline "\n" ""))
+                      (content
+                       (concat (mapconcat (lambda (child)
+                                            (render child preserve-whitespace raw-text))
+                                          children separator)
+                               separator (format "</%s>" tag))))
                  (concat open separator
-                         (mapconcat (lambda (child)
-                                      (render child preserve-whitespace raw-text))
-                                    children separator)
-                         separator (format "</%s>" tag)))))))))
+                         (if (eq tag 'textarea)
+                             (propertize content 'seml--textarea t)
+                           content)))))))))
     (with-temp-buffer
       (when doctype (insert doctype "\n"))
       (insert (render sexp nil nil))
       (web-mode)
-      (let ((web-mode-markup-indent-offset 2))
-        (indent-region (point-min) (point-max)))
+      (let ((web-mode-markup-indent-offset 2)
+            (indent-html-line indent-line-function))
+        (let ((indent-line-function
+               (lambda ()
+                 (unless (get-text-property (line-beginning-position)
+                                            'seml--textarea)
+                   (funcall indent-html-line)))))
+          (indent-region (point-min) (point-max))))
       (buffer-substring-no-properties (point-min) (point-max)))))
 
 ;;;###autoload

@@ -441,6 +441,29 @@
                           (seml-encode-sexp-from-seml
                            '(script nil "let ok = x < 3 && x > 0;")))))
 
+(ert-deftest seml-html-inline-whitespace ()
+  (dolist (source '("<p><em>A</em><strong>B</strong></p>"
+                   "<p><em>A</em> <strong>B</strong></p>"
+                   "<p><span>A</span><br><span>B</span></p>"
+                   "<p><x-label>A</x-label><x-label>B</x-label></p>"))
+    (let* ((dom (seml-encode-string-from-html source))
+           (html (seml-encode-sexp-from-seml dom)))
+      (should (string-match-p (regexp-quote source) html))
+      (should (equal (seml-encode-string-from-html html) dom)))))
+
+(ert-deftest seml-html-textarea-whitespace ()
+  (dolist (source '("<textarea>  </textarea>"
+                   "<textarea>  \n  </textarea>"
+                   "<textarea>&lt;tag&gt;&amp;  \n  next</textarea>"))
+    (let* ((dom (seml-encode-string-from-html source))
+           (html (seml-encode-sexp-from-seml dom)))
+      (should (string-match-p (regexp-quote source) html)))
+    (with-temp-buffer
+      (insert source)
+      (seml-replace-region-from-html (point-min) (point-max))
+      (seml-replace-region-from-seml (point-min) (point-max))
+      (should (string-match-p (regexp-quote source) (buffer-string))))))
+
 (ert-deftest seml-replace-region-commands ()
   (with-temp-buffer
     (insert "prefix\n<p>Example</p>\nsuffix")
