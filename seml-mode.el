@@ -7,7 +7,7 @@
 ;; Keywords: lisp html
 ;; Version: 1.7.0
 ;; URL: https://github.com/conao3/seml-mode.el
-;; Package-Requires: ((emacs "27.1") (impatient-mode "1.1") (htmlize "1.59") (web-mode "17.3.20"))
+;; Package-Requires: ((emacs "27.1"))
 
 ;; This program is free software; you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
@@ -72,9 +72,15 @@
 (require 'seq)
 (require 'url-util)
 (require 'elisp-mode)                  ; seml-mode is a derivative of elisp-mode
-(require 'htmlize)                     ; Embed code with each fontlock
-(require 'web-mode)                    ; well-indent html by web-mode
-(require 'impatient-mode)              ; live-refresh feature
+(declare-function htmlize-buffer "ext:htmlize" (&optional buffer interactive))
+(declare-function httpd-start "ext:simple-httpd" ())
+(declare-function httpd-stop "ext:simple-httpd" ())
+(declare-function httpd-send-header "ext:simple-httpd" (proc mime status &rest header-keys))
+(declare-function impatient-mode "ext:impatient-mode" (&optional arg))
+
+(defvar httpd-port)
+(defvar impatient-mode)
+(defvar imp-user-filter)
 
 (defgroup seml nil
   "Major mode for editing SEML (S-Expression Markup Language) file."
@@ -84,6 +90,13 @@
 (defcustom seml-import-dir (locate-user-emacs-file "seml")
   "`seml-import' search directory."
   :type 'string
+  :group 'seml)
+
+(defcustom seml-html-preserve-whitespace nil
+  "Whether conversion preserves whitespace between block elements.
+When non-nil, keep it on import and do not add indentation on output.
+Text within mixed content and whitespace-sensitive elements is always kept."
+  :type 'boolean
   :group 'seml)
 
 (defconst seml-mode-syntax-table lisp-mode-syntax-table
@@ -117,6 +130,27 @@
 (defconst seml-html-single-tags
   '(area base br col embed hr img input link meta param source track wbr)
   "HTML tags that have no end tag.")
+
+(defconst seml--raw-text-tags '(script style)
+  "HTML elements whose text is emitted without escaping.")
+
+(defconst seml--whitespace-sensitive-tags
+  (append seml--raw-text-tags '(pre textarea title))
+  "HTML elements whose text should not be reformatted.")
+
+;; Prefer keeping whitespace in unfamiliar elements, including custom tags.
+(defconst seml--layout-tags
+  '(address article aside blockquote body caption col colgroup dd details
+    dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6
+    head header hgroup hr html legend li link main menu meta nav ol option
+    optgroup p pre script search section source style summary table tbody td
+    tfoot th thead title tr track ul)
+  "HTML elements eligible for automatic structural indentation.")
+
+(defun seml--require-optional (feature)
+  "Load optional FEATURE or signal an error with installation guidance."
+  (unless (require feature nil t)
+    (user-error "Install the %s package to use this SEML feature" feature)))
 
 
 ;;; functions
@@ -256,6 +290,7 @@ When WITHOUT-TOP is non-nil, remove root tag."
 optional:
   - NOINDENTP is non-nil, do not indent the entire buffer.
   - FORMATFN is function, executed before indent."
+  (seml--require-optional 'htmlize)
   (let ((source-buf (generate-new-buffer " *seml*"))
         (htmlize-buf) (result))
     (unwind-protect
@@ -293,40 +328,55 @@ optional:
 
 ;;; encode
 
-(defun seml--inline-element-p (node)
-  "Return non-nil if NODE is an inline HTML element."
+(defun seml--html-tag (tag)
+  "Return the symbol for a known HTML TAG, ignoring case."
+  (intern-soft (downcase (format "%s" tag))))
+
+(defun seml--layout-node-p (node)
+  "Return non-nil if NODE permits whitespace for structural indentation."
   (and (consp node)
-       (symbolp (car node))
-       (or (memq (car node)
-                 '(a abbr area audio b bdi bdo br button canvas cite code data
-                   datalist del dfn em embed i iframe img input ins kbd label
-                   map mark math meter noscript object output picture progress
-                   q rp rt ruby s samp select slot small span strong sub sup svg
-                   textarea time u var video wbr))
-           (string-match-p "-" (symbol-name (car node))))))
+       (or (eq (car node) 'comment)
+           (memq (seml--html-tag (car node)) seml--layout-tags))))
+
+(defun seml--html-space-p (node)
+  "Return non-nil if NODE is a string containing only HTML whitespace."
+  ;; In particular, a non-breaking or ideographic space is text.
+  (and (stringp node)
+       (string-match-p "\\`[ \t\n\r\f]*\\'" node)))
 
 ;;;###autoload
 (defun seml-encode-region-from-html (start end)
-  "Return SEML sexp encoded from region from START to END."
+  "Return a SEML expression for the HTML between START and END."
   (interactive "r")
+  (unless (fboundp 'libxml-parse-html-region)
+    (user-error "HTML import requires Emacs built with libxml support"))
   (cl-labels
       ((convert (node preserve-whitespace)
          (let* ((tag (car node))
                 (children (cddr node))
                 (preserve-whitespace
-                 (or preserve-whitespace (memq tag '(pre textarea))))
-                (keep-text (or preserve-whitespace
-                               (seq-some #'seml--inline-element-p children))))
-           `(,tag ,(cadr node)
-                  ,@(cl-loop for child in children
-                             if (consp child)
-                             collect (convert child preserve-whitespace)
-                             else when (or keep-text (not (stringp child))
-                                           (string-match-p "[[:graph:]]" child))
-                             collect child)))))
+                 (or preserve-whitespace
+                     (memq tag seml--whitespace-sensitive-tags)))
+                (strip-indent
+                 (and (not preserve-whitespace)
+                      (seq-some (lambda (child)
+                                  (and (seml--layout-node-p child)
+                                       (not (eq (car child) 'comment))))
+                                children)
+                      (seq-every-p (lambda (child)
+                                     (or (seml--layout-node-p child)
+                                         (seml--html-space-p child)))
+                                   children))))
+           (cons tag
+                 (cons (cadr node)
+                       (cl-loop for child in children
+                                unless (and strip-indent (seml--html-space-p child))
+                                collect (if (consp child)
+                                            (convert child preserve-whitespace)
+                                          child)))))))
     (let ((dom (libxml-parse-html-region start end)))
       (when dom
-        (convert dom nil)))))
+        (convert dom seml-html-preserve-whitespace)))))
 
 ;;;###autoload
 (defun seml-encode-string-from-html (str)
@@ -371,82 +421,82 @@ If gives DOCTYPE, concat DOCTYPE at head."
                              (">" . "&gt;") ("\"" . "&quot;")))))
    text t t))
 
+(defun seml--render-attributes (attrs)
+  "Insert the SEML attribute list ATTRS as HTML."
+  (cl-labels ((pair (name value)
+                (insert (format " %s=\"%s\"" name
+                                (seml--escape-html (format "%s" value) t)))))
+    (dolist (attribute attrs)
+      (cond
+       ((null attribute))
+       ((consp attribute) (pair (car attribute) (cdr attribute)))
+       ((stringp attribute)
+        (let ((parts (split-string attribute "\\." t)))
+          (when (and (string-prefix-p "#" attribute) parts)
+            (pair 'id (substring (pop parts) 1)))
+          (when parts
+            (pair 'class (mapconcat #'identity parts " ")))))
+       (t (error "Invalid SEML attribute: %S" attribute))))))
+
+(defun seml--render-children (children depth separator preserve raw)
+  "Render CHILDREN at DEPTH, joined by SEPARATOR.
+If PRESERVE is non-nil, do not add indentation.  If RAW is
+non-nil, do not escape text nodes."
+  (when children
+    (seml--render-node (car children) depth preserve raw)
+    (dolist (child (cdr children))
+      (insert separator)
+      (seml--render-node child depth preserve raw))))
+
+(defun seml--render-node (node depth preserve raw)
+  "Render NODE at indentation DEPTH into the current buffer.
+If PRESERVE is non-nil, do not add indentation.  If RAW is
+non-nil, do not escape a text node."
+  (cond
+   ((null node))
+   ((stringp node) (insert (if raw node (seml--escape-html node))))
+   ((eq (car node) 'comment)
+    (insert "<!--" (mapconcat #'identity (cddr node) "\n") "-->"))
+   (t
+    (let* ((tag (car node))
+           (kind (seml--html-tag tag))
+           (children (remq nil (cddr node)))
+           (preserve (or preserve (memq kind seml--whitespace-sensitive-tags)))
+           (layout (and (not preserve)
+                        (seq-every-p #'seml--layout-node-p children))))
+      (if (eq tag 'top)
+          (seml--render-children children depth
+                                 (if layout (concat "\n" (make-string depth ?\s)) "")
+                                 preserve raw)
+        (insert (format "<%s" tag))
+        (seml--render-attributes (cadr node))
+        (insert ">")
+        (unless (memq kind seml-html-single-tags)
+          (let ((raw (memq kind seml--raw-text-tags)))
+            (if (and layout (cdr children))
+                (let* ((child-depth (+ depth 2))
+                       (separator (concat "\n" (make-string child-depth ?\s))))
+                  (insert separator)
+                  (seml--render-children children child-depth separator nil raw)
+                  (insert "\n" (make-string depth ?\s)))
+              (seml--render-children children depth "" preserve raw)))
+          (insert (format "</%s>" tag))))))))
+
 ;;;###autoload
 (defun seml-encode-sexp-from-seml (sexp &optional doctype)
-  "Return HTML decoded from seml SEXP.
-If gives DOCTYPE, concat DOCTYPE at head."
-  (cl-labels
-      ((attribute (pair)
-         (when pair
-           (format " %s=\"%s\"" (car pair)
-                   (seml--escape-html (format "%s" (cdr pair)) t))))
-       (expand-attribute (value)
-         (if (not (stringp value))
-             (list value)
-           (let ((parts (split-string value "\\.")) id)
-             (when (string-prefix-p "#" (car parts))
-               (setq id (substring (pop parts) 1)))
-             (when (equal (car parts) "")
-               (pop parts))
-             (append (when id (list (cons 'id id)))
-                     (when parts
-                       (list (cons 'class (mapconcat #'identity parts " "))))))))
-       (render (node preserve-whitespace raw-text)
-         (if (atom node)
-             (if (and (stringp node) (not raw-text))
-                 (seml--escape-html node)
-               node)
-           (let* ((tag (car node))
-                  (attrs (cadr node))
-                  (children (cddr node))
-                  (inline-children
-                   (seq-some #'seml--inline-element-p children))
-                  (open (format "<%s%s>" tag
-                                (mapconcat #'attribute
-                                           (mapcan #'expand-attribute attrs) ""))))
-             (cond
-              ((eq tag 'top)
-               (mapconcat (lambda (child) (render child nil nil))
-                          children (if inline-children "" "\n")))
-              ((eq tag 'comment)
-               (format "<!--%s-->" (mapconcat #'identity children "\n")))
-              ((memq tag seml-html-single-tags) open)
-              (t
-               (let* ((raw-text (memq tag '(script style)))
-                      (preserve-whitespace (or preserve-whitespace raw-text
-                                               (memq tag '(pre textarea))))
-                      (multiline (and (cdr children)
-                                      (not preserve-whitespace)
-                                      (not inline-children)
-                                      (not (seq-some #'stringp children))))
-                      (separator (if multiline "\n" ""))
-                      (content
-                       (concat (mapconcat (lambda (child)
-                                            (render child preserve-whitespace raw-text))
-                                          children separator)
-                               separator (format "</%s>" tag))))
-                 (concat open separator
-                         (if (eq tag 'textarea)
-                             (propertize content 'seml--textarea t)
-                           content)))))))))
-    (with-temp-buffer
-      (when doctype (insert doctype "\n"))
-      (insert (render sexp nil nil))
-      (web-mode)
-      (let ((web-mode-markup-indent-offset 2)
-            (indent-html-line indent-line-function))
-        (let ((indent-line-function
-               (lambda ()
-                 (unless (get-text-property (line-beginning-position)
-                                            'seml--textarea)
-                   (funcall indent-html-line)))))
-          (indent-region (point-min) (point-max))))
-      (buffer-substring-no-properties (point-min) (point-max)))))
+  "Render SEML SEXP as HTML, optionally preceded by DOCTYPE.
+Escape ordinary text and attribute values, but leave script, style
+and comment text literal.  Do not reindent text or mixed content."
+  (with-temp-buffer
+    (when doctype (insert doctype "\n"))
+    (seml--render-node sexp 0 seml-html-preserve-whitespace nil)
+    (buffer-substring-no-properties (point-min) (point-max))))
 
 ;;;###autoload
 (defun seml-encode-string-from-seml (str &optional doctype)
-  "Return HTML string decode from seml STR.
-If gives DOCTYPE, concat DOCTYPE at head."
+  "Render the first Lisp expression in SEML STR as HTML.
+If DOCTYPE is non-nil, put it on its own line before the output.
+This evaluates the expression; only use it with trusted input."
   (seml-encode-sexp-from-seml (eval (read str)) doctype))
 
 ;;;###autoload
@@ -488,6 +538,34 @@ If gives DOCTYPE, concat DOCTYPE at head."
       (goto-char beg)
       (insert content))))
 
+(defvar-local seml--render-buffer nil
+  "Buffer displaying the HTML rendered from the current SEML buffer.")
+
+;;;###autoload
+(defun seml-render-buffer (&optional doctype)
+  "Render this SEML buffer to a separate, read-only HTML buffer.
+With a prefix argument, prepend the HTML5 DOCTYPE.  Only render
+trusted templates: this command evaluates Lisp.  Interactively,
+display the output buffer; return it in any case."
+  (interactive "P")
+  (let ((html (seml-encode-buffer-from-seml
+               nil (when doctype "<!DOCTYPE html>"))))
+    (unless (buffer-live-p seml--render-buffer)
+      (setq seml--render-buffer
+            (generate-new-buffer (format "*SEML HTML: %s*" (buffer-name))))
+      (with-current-buffer seml--render-buffer
+        (html-mode)))
+    (with-current-buffer seml--render-buffer
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert html))
+      (goto-char (point-min))
+      (set-buffer-modified-p nil)
+      (setq buffer-read-only t))
+    (when (called-interactively-p 'any)
+      (display-buffer seml--render-buffer))
+    seml--render-buffer))
+
 
 ;;; Httpd integration
 
@@ -496,6 +574,7 @@ If gives DOCTYPE, concat DOCTYPE at head."
 
 (defun seml--preview-acquire ()
   "Start the preview server and register a user."
+  (seml--require-optional 'simple-httpd)
   (unless (process-live-p (get-process "httpd"))
     (httpd-start)
     (setq seml--preview-server (get-process "httpd")))
@@ -522,7 +601,8 @@ If gives DOCTYPE, concat DOCTYPE at head."
     (seml--preview-release)))
 
 (define-minor-mode seml-httpd-serve-mode
-  "Serve rendered SEML over HTTP using `simple-httpd'."
+  "Serve rendered SEML over HTTP using `simple-httpd'.
+Only enable this mode for trusted templates: rendering evaluates Lisp."
   :group 'seml
   :lighter " seml-httpd"
   (if seml-httpd-serve-mode
@@ -582,13 +662,16 @@ If gives DOCTYPE, concat DOCTYPE at head."
     (seml--preview-release)))
 
 (define-minor-mode seml-impatient-mode
-  "Serve rendered SEML live over HTTP using `impatient-mode'."
+  "Serve rendered SEML live over HTTP using `impatient-mode'.
+Only enable this mode for trusted templates: rendering evaluates Lisp."
   :group 'seml
   :lighter " seml-imp"
   (if seml-impatient-mode
       (unless seml--impatient-active
         (condition-case err
-            (seml--preview-acquire)
+            (progn
+              (seml--require-optional 'impatient-mode)
+              (seml--preview-acquire))
           (error
            (setq seml-impatient-mode nil)
            (signal (car err) (cdr err))))

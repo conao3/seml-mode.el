@@ -46,7 +46,9 @@ The two files below represent the same structure. SEML is concise and intuitive 
 
 [[https://raw.githubusercontent.com/conao3/files/master/blob/seml-mode.el/simple-seml.png]]
 
-Since SEML supports full Elisp evaluation within templates, you can open files, access Emacs internals, call external APIs, and generate dynamic content - similar to what PHP offers for HTML templating.
+SEML templates can use Emacs Lisp to generate dynamic content. Commands that
+render SEML source evaluate Lisp, including imported templates. Only render or
+preview trusted files. Converting an HTML region to SEML does not evaluate Lisp.
 
 [[https://raw.githubusercontent.com/conao3/files/master/blob/seml-mode.el/complex-seml.png]]
 
@@ -90,19 +92,24 @@ Since SEML is just Elisp, you can generate content programmatically. Pass any SE
                                `(li nil ,(format "item-%s" x)))
                              (number-sequence 1 5))))
               "<ul>
-    <li>item-1</li>
-    <li>item-2</li>
-    <li>item-3</li>
-    <li>item-4</li>
-    <li>item-5</li>
-  </ul>"))
+  <li>item-1</li>
+  <li>item-2</li>
+  <li>item-3</li>
+  <li>item-4</li>
+  <li>item-5</li>
+</ul>"))
 #+end_src
 
 You can use any function that returns a list.
 
 * Installation
 
-Requires Emacs 27.1 or later.
+Requires Emacs 27.1 or later. Editing SEML and rendering it to HTML
+need no other packages. Importing HTML requires Emacs built with libxml support.
+
+Install =htmlize= for =seml-htmlize= (syntax-highlighted code), =simple-httpd=
+for =seml-httpd-serve-mode=, or =impatient-mode= for live preview. These
+packages load only when you use the corresponding feature.
 
 ** From MELPA
 
@@ -144,9 +151,10 @@ The mode automatically activates for =.seml= files. For custom extensions, add:
 
 - =seml-mode-hook=
 - =seml-import-dir=
-- =seml-live-refresh-interval=
-- =seml-live-refresh-url-variable=
-- =seml-live-refresh-url-quety=
+- =seml-html-preserve-whitespace= - Preserve whitespace between block
+  elements during import and omit automatic indentation during rendering.
+  By default, conversion formats block-only content and leaves mixed
+  text, comments, and whitespace-sensitive elements alone.
 
 ** Constants
 
@@ -210,9 +218,20 @@ The mode automatically activates for =.seml= files. For custom extensions, add:
 - =(seml-replace-region-from-html)=
 - =(seml-replace-region-from-seml)=
 
+To render without replacing anything, run =M-x seml-render-buffer= from a
+trusted SEML buffer. This opens a read-only HTML buffer and refreshes it the
+next time you run the command. Use =C-u M-x seml-render-buffer= to prepend
+=<!DOCTYPE html>=. It does not start an HTTP server.
+
+The HTML importer follows libxml's HTML parser, which may insert =html= or
+=body= elements, normalize names and entities, or discard whitespace before
+SEML sees it. Conversion is not a byte-for-byte HTML round trip, even with
+=seml-html-preserve-whitespace= enabled.
+
 *** Live Refresh
 
 - =(seml-impatient-mode)= - Enable live browser preview as you edit.
+- =(seml-httpd-serve-mode)= - Serve rendered HTML from the current buffer.
 
 *** Utility Functions
 
@@ -344,7 +363,11 @@ The mode automatically activates for =.seml= files. For custom extensions, add:
 
 * Contributing
 
-Run =make check= to byte-compile the package, run package-lint and checkdoc, and run the test suite.
+Run =make check= to byte-compile the package, run package-lint and checkdoc,
+and run the test suite. With =package-lint=, =htmlize=, =impatient-mode=,
+and its dependency =simple-httpd= already available under
+=.elpa/<Emacs version>/=, use =SEML_OFFLINE=1 make check= to prevent package
+archive access. Use =make check EMACS=/path/to/emacs= to select a version.
 
 Contributions are welcome. Please feel free to submit issues and pull requests on GitHub.
 

@@ -15,14 +15,24 @@
 (package-initialize)
 
 (defun seml-build-install ()
-  "Install runtime dependencies and package-lint."
+  "Install the dependencies needed to lint and test the package."
   (let* ((package (with-temp-buffer
                     (insert-file-contents "seml-mode.el")
                     (package-buffer-info)))
-         (dependencies (cons '(package-lint (0)) (package-desc-reqs package))))
+         (dependencies (append '((package-lint (0)) (htmlize (1 59))
+                                 (impatient-mode (1 1)) (simple-httpd (1 5 0)))
+                               (package-desc-reqs package))))
     (unless (seq-every-p (lambda (dependency)
                           (apply #'package-installed-p dependency))
                         dependencies)
+      (when (equal (getenv "SEML_OFFLINE") "1")
+        (error "Missing cached test packages in %s: %s"
+               package-user-dir
+               (mapconcat (lambda (dependency) (symbol-name (car dependency)))
+                          (seq-remove (lambda (dependency)
+                                        (apply #'package-installed-p dependency))
+                                      dependencies)
+                          ", ")))
       (package-refresh-contents)
       (dolist (dependency dependencies)
         (unless (apply #'package-installed-p dependency)

@@ -29,6 +29,7 @@
 (load "cort-test")
 (require 'seml-mode)
 (require 'ert)
+(require 'impatient-mode)
 
 (defmacro seml-expansion (given expect)
   `(:equal ,given ,expect))
@@ -508,40 +509,145 @@
       (delete-directory directory t))))
 
 (ert-deftest seml-preview-repeat-and-cleanup ()
-  (let ((httpd-host 'local)
-        (httpd-port 0)
+  (let ((httpd-port 0)
         (direct (generate-new-buffer "seml preview.seml"))
         (live (generate-new-buffer "seml live.seml")))
-    (unwind-protect
-        (progn
-          (with-current-buffer direct
-            (insert "'(p nil \"Example\")")
-            (seml-mode)
-            (seml-httpd-serve-mode 1)
-            (seml-httpd-serve-mode 1)
-            (let (output)
-              (cl-letf (((symbol-function 'httpd-send-header)
-                         (lambda (_proc _mime _status)
-                           (setq output (buffer-string)))))
-                (funcall (httpd-get-servlet "/seml-mode/seml preview.seml") nil))
-              (should (equal output "<p>Example</p>"))))
-          (with-current-buffer live
-            (insert "'(p nil \"Live\")")
-            (seml-mode)
-            (impatient-mode 1)
-            (setq-local imp-user-filter #'ignore)
-            (seml-impatient-mode 1)
-            (seml-impatient-mode 1)
-            (should (equal (with-output-to-string
-                             (funcall imp-user-filter (current-buffer)))
-                           "<p>Live</p>")))
-          (kill-buffer direct)
-          (should (process-live-p (get-process "httpd")))
-          (should-not (fboundp 'httpd/seml-mode/seml\ preview.seml))
-          (with-current-buffer live
-            (seml-impatient-mode -1)
-            (should impatient-mode)
-            (should (eq imp-user-filter #'ignore)))
-          (should-not (process-live-p (get-process "httpd"))))
-      (when (buffer-live-p direct) (kill-buffer direct))
-      (when (buffer-live-p live) (kill-buffer live)))))
+    ;; A pipe exercises process ownership and teardown without listening on TCP.
+    (cl-letf (((symbol-function 'httpd-start)
+               (lambda () (make-pipe-process :name "httpd" :noquery t)))
+              ((symbol-function 'httpd-stop)
+               (lambda () (delete-process "httpd"))))
+      (unwind-protect
+          (progn
+            (with-current-buffer direct
+              (insert "'(p nil \"Example\")")
+              (seml-mode)
+              (seml-httpd-serve-mode 1)
+              (seml-httpd-serve-mode 1)
+              (let (output)
+                (cl-letf (((symbol-function 'httpd-send-header)
+                           (lambda (_proc _mime _status)
+                             (setq output (buffer-string)))))
+                  (funcall (httpd-get-servlet "/seml-mode/seml preview.seml") nil))
+                (should (equal output "<p>Example</p>"))))
+            (with-current-buffer live
+              (insert "'(p nil \"Live\")")
+              (seml-mode)
+              (impatient-mode 1)
+              (setq-local imp-user-filter #'ignore)
+              (seml-impatient-mode 1)
+              (seml-impatient-mode 1)
+              (should (equal (with-output-to-string
+                               (funcall imp-user-filter (current-buffer)))
+                             "<p>Live</p>")))
+            (kill-buffer direct)
+            (should (process-live-p (get-process "httpd")))
+            (should-not (fboundp 'httpd/seml-mode/seml\ preview.seml))
+            (with-current-buffer live
+              (seml-impatient-mode -1)
+              (should impatient-mode)
+              (should (eq imp-user-filter #'ignore)))
+            (should-not (process-live-p (get-process "httpd"))))
+        (when (buffer-live-p direct) (kill-buffer direct))
+        (when (buffer-live-p live) (kill-buffer live))))))
+
+(ert-deftest seml-html-preserves-literal-text ()
+  (let* ((source (concat "<html><head><title> \n  </title>"
+                         "<style>\n  p > a { color: red; }\n</style></head>"
+                         "<body><!--one\n  two & 三-->"
+                         "<script>\n  if (a < b && c > d) {}\n</script>"
+                         "<pre>  first\n    second &amp; third\n  </pre>"
+                         "<p>first\n  <em>second</em>\n three</p>"
+                         "<div>&nbsp;</div><div>　</div></body></html>"))
+         (dom (seml-encode-string-from-html source))
+         (html (seml-encode-sexp-from-seml dom)))
+    (dolist (part '("<title> \n  </title>"
+                    "<style>\n  p > a { color: red; }\n</style>"
+                    "<!--one\n  two & 三-->"
+                    "<script>\n  if (a < b && c > d) {}\n</script>"
+                    "<pre>  first\n    second &amp; third\n  </pre>"
+                    "<p>first\n  <em>second</em>\n three</p>"
+                    "<div> </div>" "<div>　</div>"))
+      (should (string-match-p (regexp-quote part) html)))
+    (should (equal (seml-encode-string-from-html html) dom))))
+
+(ert-deftest seml-html-keeps-text-in-top-and-treats-void-tags-case-insensitively ()
+  (should (equal (seml-encode-sexp-from-seml
+                  '(div nil (unknown nil "A") " " (unknown nil "B")))
+                 "<div><unknown>A</unknown> <unknown>B</unknown></div>"))
+  (should (equal (seml-encode-sexp-from-seml
+                  '(top nil "こんにちは "
+                        (comment nil "exact\n  comment")
+                        (BR nil)
+                        (p ((title . "é\n   \"<&>")) "A & B")
+                        "　"))
+                 (concat "こんにちは <!--exact\n  comment--><BR>"
+                         "<p title=\"é\n   &quot;&lt;&amp;&gt;\">A &amp; B</p>　")))
+  (let* ((source "<select><option selected>日本語</option></select><input disabled>")
+         (dom (seml-encode-string-from-html source)))
+    (should (equal (cadr (seml-xpath-single '(input) dom))
+                   '((disabled . "disabled"))))
+    (should (equal (seml-encode-string-from-html
+                    (seml-encode-sexp-from-seml dom))
+                   dom))))
+
+(ert-deftest seml-html-preserve-whitespace-option ()
+  (let ((source "<html><body>\n <div>A</div>\t<div>B</div>\n</body></html>")
+        (form '(div nil (p nil "A") (p nil "B"))))
+    (should (equal (seml-xpath-single '(body) (seml-encode-string-from-html source))
+                   '(body nil (div nil "A") (div nil "B"))))
+    (should (equal (seml-encode-sexp-from-seml form)
+                   "<div>\n  <p>A</p>\n  <p>B</p>\n</div>"))
+    (let ((seml-html-preserve-whitespace t))
+      (should (equal (seml-xpath-single '(body) (seml-encode-string-from-html source))
+                     '(body nil "\n " (div nil "A") "\t" (div nil "B") "\n")))
+      (should (equal (seml-encode-sexp-from-seml (seml-encode-string-from-html source))
+                     source))
+      (should (equal (seml-encode-sexp-from-seml form)
+                     "<div><p>A</p><p>B</p></div>")))))
+
+(ert-deftest seml-render-buffer-does-not-replace-source ()
+  (with-temp-buffer
+    (seml-mode)
+    (let ((source "'(p nil \"日本語 & friends\")")
+          (displayed nil)
+          (output nil))
+      (unwind-protect
+          (progn
+            (insert source)
+            (let ((current-prefix-arg '(4)))
+              (cl-letf (((symbol-function 'display-buffer)
+                         (lambda (buffer &rest _) (setq displayed buffer))))
+                (setq output (call-interactively #'seml-render-buffer))))
+            (should (eq displayed output))
+            (should (equal (buffer-string) source))
+            (with-current-buffer output
+              (should (eq major-mode 'html-mode))
+              (should buffer-read-only)
+              (should-not (buffer-modified-p))
+              (should (equal (buffer-string) "<!DOCTYPE html>\n<p>日本語 &amp; friends</p>")))
+            (erase-buffer)
+            (insert "'(p nil \"Updated\")")
+            (should (eq (seml-render-buffer) output))
+            (erase-buffer)
+            (insert "(")
+            (should-error (seml-render-buffer))
+            (with-current-buffer output
+              (should (equal (buffer-string) "<p>Updated</p>"))))
+        (when (buffer-live-p output) (kill-buffer output))))))
+
+(ert-deftest seml-optional-integrations-report-missing-packages ()
+  (with-temp-buffer
+    (seml-mode)
+    (let ((require-feature (symbol-function 'require)))
+      (cl-letf (((symbol-function 'require)
+                 (lambda (feature &rest args)
+                   (unless (memq feature '(htmlize simple-httpd impatient-mode))
+                     (apply require-feature feature args)))))
+        (should-error (seml-htmlize 'emacs-lisp-mode "hello") :type 'user-error)
+        (should-error (seml-httpd-serve-mode 1) :type 'user-error)
+        (should-error (seml-impatient-mode 1) :type 'user-error)
+        (should-not seml-httpd-serve-mode)
+        (should-not seml-impatient-mode)
+        (should (equal (seml-encode-sexp-from-seml '(p nil "Works offline"))
+                       "<p>Works offline</p>"))))))
