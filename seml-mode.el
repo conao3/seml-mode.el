@@ -140,11 +140,11 @@ Text within mixed content and whitespace-sensitive elements is always kept."
 
 ;; Prefer keeping whitespace in unfamiliar elements, including custom tags.
 (defconst seml--layout-tags
-  '(address article aside blockquote body caption col colgroup dd details
+  '(address article aside base blockquote body caption col colgroup dd details
     dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6
     head header hgroup hr html legend li link main menu meta nav ol option
-    optgroup p pre script search section source style summary table tbody td
-    tfoot th thead title tr track ul)
+    optgroup p param pre script search section source style summary table tbody
+    td tfoot th thead title tr track ul)
   "HTML elements eligible for automatic structural indentation.")
 
 (defun seml--require-optional (feature)
@@ -513,6 +513,8 @@ If gives DOCTYPE, concat DOCTYPE at head."
   (with-temp-buffer
     (setq buffer-file-name (expand-file-name filepath))
     (insert-file-contents buffer-file-name)
+    ;; Killing a modified file-visiting buffer asks for confirmation.
+    (set-buffer-modified-p nil)
     (seml-encode-buffer-from-seml nil doctype)))
 
 

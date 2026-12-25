@@ -508,6 +508,23 @@
             (should (string-match-p "<p>Example</p>" (buffer-string)))))
       (delete-directory directory t))))
 
+(ert-deftest seml-file-converter-leaves-no-modified-file-buffer ()
+  ;; Batch Emacs never asks before killing a buffer, so check the state
+  ;; that makes interactive Emacs ask.
+  (let ((file (make-temp-file "seml-test-" nil ".seml"
+                              "`(p nil ,(format \"%S\" (buffer-modified-p)))")))
+    (unwind-protect
+        (should (equal (seml-encode-file-from-seml file) "<p>nil</p>"))
+      (delete-file file))))
+
+(ert-deftest seml-html-indents-base-and-param ()
+  (dolist (html '("<head>\n  <base href=\"/\">\n  <title>T</title>\n</head>"
+                  "<object>\n  <param name=\"a\">\n  <param name=\"b\">\n</object>"))
+    (let* ((tag (if (string-prefix-p "<head>" html) 'head 'object))
+           (dom (seml-xpath-single (list tag) (seml-encode-string-from-html html))))
+      (should-not (seq-some #'stringp (cddr dom)))
+      (should (equal (seml-encode-sexp-from-seml dom) html)))))
+
 (ert-deftest seml-preview-repeat-and-cleanup ()
   (let ((httpd-port 0)
         (direct (generate-new-buffer "seml preview.seml"))
