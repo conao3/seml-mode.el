@@ -331,16 +331,16 @@
 (string <span class=\"builtin\">:tag</span> <span class=\"string\">\"Sun\"</span>)</pre>"))
 
 (cort-deftest seml-mode:/simple-expand
-  (:string= (expand-file-name "mail" "/leaf-browser/group/applications")
+  (:string= (seml-expand-url "mail" "/leaf-browser/group/applications")
             "/leaf-browser/group/applications/mail"))
 (cort-deftest seml-mode:/simple-expand
-  (:string= (expand-file-name "mail" "/leaf-browser/group/applications/")
+  (:string= (seml-expand-url "mail" "/leaf-browser/group/applications/")
             "/leaf-browser/group/applications/mail"))
 (cort-deftest seml-mode:/simple-expand
-  (:string= (expand-file-name "../mail" "/leaf-browser/group/applications/")
+  (:string= (seml-expand-url "../mail" "/leaf-browser/group/applications/")
             "/leaf-browser/group/mail"))
 (cort-deftest seml-mode:/simple-expand
-  (:string= (expand-file-name "../mail" "/leaf-browser/group/applications//")
+  (:string= (seml-expand-url "../mail" "/leaf-browser/group/applications//")
             "/leaf-browser/group/mail"))
 
 (cort-deftest seml-mode:/simple-format
@@ -399,6 +399,35 @@
   (:string= (seml-encode-sexp-from-seml '(h1 (".class") "s"))
            "<h1 class=\"class\">s</h1>"))
 
+(cort-deftest seml-mode:/shorthand-merges-class-pair
+  (:string= (seml-encode-sexp-from-seml '(p ("#a.b" (class . "c")) "x"))
+            "<p id=\"a\" class=\"b c\">x</p>"))
+
+(cort-deftest seml-test:/xpath-stays-under-parent
+  (:equal
+   (seml-xpath '(ul li b) '(ul nil (li nil (b nil "1")) (b nil "2")))
+   '((b nil "1"))))
+
+(ert-deftest seml-mode-uses-emacs-lisp-syntax ()
+  (with-temp-buffer
+    (insert "(p nil (rx (| \"a\" \"b\")))")
+    (seml-mode)
+    (check-parens)))
+
+(ert-deftest seml-to-string-ignores-print-limits ()
+  (let* ((form '(ul nil (li nil "1") (li nil "2") (li nil "3")))
+         (print-length 3)
+         (print-level 1))
+    (should (equal (read (seml-to-string form)) form))))
+
+(ert-deftest seml-replace-region-keeps-html-without-content ()
+  (with-temp-buffer
+    (insert "<!-- x -->")
+    (cl-letf (((symbol-function 'libxml-parse-html-region) #'ignore))
+      (should-error (seml-replace-region-from-html (point-min) (point-max))
+                    :type 'user-error))
+    (should (equal (buffer-string) "<!-- x -->"))))
+
 (ert-deftest seml-mode-repeat-setup ()
   (with-temp-buffer
     (setq buffer-file-name "sample.seml")
@@ -452,10 +481,22 @@
       (should (string-match-p (regexp-quote source) html))
       (should (equal (seml-encode-string-from-html html) dom)))))
 
+(defun seml-tests-libxml-keeps-blank-text-p (html tag)
+  "Return non-nil if libxml keeps the blank text of TAG in HTML.
+Some versions, such as 2.9.14, drop it before SEML can see it."
+  (with-temp-buffer
+    (insert html)
+    (let ((dom (libxml-parse-html-region (point-min) (point-max))))
+      (cddr (seml-xpath-single (list tag) dom)))))
+
 (ert-deftest seml-html-textarea-whitespace ()
-  (dolist (source '("<textarea>  </textarea>"
-                   "<textarea>  \n  </textarea>"
-                   "<textarea>&lt;tag&gt;&amp;  \n  next</textarea>"))
+  (dolist (source (append
+                   (seq-filter
+                    (lambda (html)
+                      (seml-tests-libxml-keeps-blank-text-p html 'textarea))
+                    '("<textarea>  </textarea>"
+                      "<textarea>  \n  </textarea>"))
+                   '("<textarea>&lt;tag&gt;&amp;  \n  next</textarea>")))
     (let* ((dom (seml-encode-string-from-html source))
            (html (seml-encode-sexp-from-seml dom)))
       (should (string-match-p (regexp-quote source) html)))
@@ -578,8 +619,9 @@
                          "<div>&nbsp;</div><div>　</div></body></html>"))
          (dom (seml-encode-string-from-html source))
          (html (seml-encode-sexp-from-seml dom)))
-    (dolist (part '("<title> \n  </title>"
-                    "<style>\n  p > a { color: red; }\n</style>"
+    (when (seml-tests-libxml-keeps-blank-text-p source 'title)
+      (should (string-match-p (regexp-quote "<title> \n  </title>") html)))
+    (dolist (part '("<style>\n  p > a { color: red; }\n</style>"
                     "<!--one\n  two & 三-->"
                     "<script>\n  if (a < b && c > d) {}\n</script>"
                     "<pre>  first\n    second &amp; third\n  </pre>"

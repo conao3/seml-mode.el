@@ -99,7 +99,7 @@ Text within mixed content and whitespace-sensitive elements is always kept."
   :type 'boolean
   :group 'seml)
 
-(defconst seml-mode-syntax-table lisp-mode-syntax-table
+(defconst seml-mode-syntax-table emacs-lisp-mode-syntax-table
   "Syntax table of seml.")
 
 (defconst seml-mode-keywords
@@ -212,7 +212,9 @@ at INDENT-POINT on STATE.  see original function `lisp-indent-function'."
 (defun seml-to-string (sexp)
   "Return formated string from seml SEXP."
   (with-temp-buffer
-    (insert (prin1-to-string sexp))
+    (insert (let ((print-length nil)
+                  (print-level nil))
+              (prin1-to-string sexp)))
     (goto-char (point-min))
     (save-excursion
       (condition-case nil
@@ -247,20 +249,17 @@ This function is seml version of `pp'."
 When WITHOUT-TOP is nonnil, return SEML sexp without top tag.
 XPATH is a list of tag symbols, such as (top html body pre)."
   (declare (indent 1))
-  (let ((fn) (result) (current))
-    (setq fn (lambda (dom)
-               (cond
-                ((and (listp dom) (not (seml-pairp dom))
-                      (eq (car xpath) (car dom)))
-                 (setq current (pop xpath))
-                 (if xpath
-                     (mapc fn dom)
+  (let ((result))
+    (cl-labels
+        ((walk (dom path)
+           (when (and (listp dom) (not (seml-pairp dom)))
+             (let* ((match (eq (car path) (car dom)))
+                    (rest (if match (cdr path) path)))
+               (if (and match (null rest))
                    (push (if without-top (cddr dom) dom) result)
-                   (push current xpath)))
-                ((and (listp dom) (not (seml-pairp dom)))
-                 (mapc fn dom))
-                (t nil))))
-    (mapc fn `(,sexp))
+                 (dolist (child dom)
+                   (walk child rest)))))))
+      (walk sexp xpath))
     (nreverse result)))
 
 ;;;###autoload
@@ -422,21 +421,39 @@ If gives DOCTYPE, concat DOCTYPE at head."
    text t t))
 
 (defun seml--render-attributes (attrs)
-  "Insert the SEML attribute list ATTRS as HTML."
-  (cl-labels ((pair (name value)
-                (insert (format " %s=\"%s\"" name
-                                (seml--escape-html (format "%s" value) t)))))
+  "Insert the SEML attribute list ATTRS as HTML.
+Merge all class values into one attribute when a shorthand gives a class."
+  (let ((pairs) (merge))
     (dolist (attribute attrs)
       (cond
        ((null attribute))
-       ((consp attribute) (pair (car attribute) (cdr attribute)))
+       ((consp attribute) (push attribute pairs))
        ((stringp attribute)
         (let ((parts (split-string attribute "\\." t)))
           (when (and (string-prefix-p "#" attribute) parts)
-            (pair 'id (substring (pop parts) 1)))
+            (push (cons 'id (substring (pop parts) 1)) pairs))
           (when parts
-            (pair 'class (mapconcat #'identity parts " ")))))
-       (t (error "Invalid SEML attribute: %S" attribute))))))
+            (setq merge t)
+            (push (cons 'class (mapconcat #'identity parts " ")) pairs))))
+       (t (error "Invalid SEML attribute: %S" attribute))))
+    (setq pairs (nreverse pairs))
+    (when merge
+      (let* ((class-p (lambda (pair)
+                        (equal (downcase (format "%s" (car pair))) "class")))
+             (classes (seq-filter class-p pairs)))
+        (when (cdr classes)
+          (setq pairs
+                (cl-loop for pair in pairs
+                         if (eq pair (car classes))
+                         collect (cons (car pair)
+                                       (mapconcat (lambda (class)
+                                                    (format "%s" (cdr class)))
+                                                  classes " "))
+                         else unless (funcall class-p pair)
+                         collect pair)))))
+    (dolist (pair pairs)
+      (insert (format " %s=\"%s\"" (car pair)
+                      (seml--escape-html (format "%s" (cdr pair)) t))))))
 
 (defun seml--render-children (children depth separator preserve raw)
   "Render CHILDREN at DEPTH, joined by SEPARATOR.
@@ -524,7 +541,9 @@ If gives DOCTYPE, concat DOCTYPE at head."
 (defun seml-replace-region-from-html (beg end)
   "Replace the HTML between BEG and END with a SEML expression."
   (interactive "r")
-  (let ((content (seml-to-string (seml-encode-region-from-html beg end))))
+  (let ((content (seml-to-string
+                  (or (seml-encode-region-from-html beg end)
+                      (user-error "No HTML content in region")))))
     (atomic-change-group
       (delete-region beg end)
       (goto-char beg)
@@ -627,7 +646,8 @@ Only enable this mode for trusted templates: rendering evaluates Lisp."
               (add-hook 'kill-buffer-hook #'seml--httpd-disable nil t)
               (add-hook 'change-major-mode-hook #'seml--httpd-disable nil t)
               (message "Serving http://localhost:%s/%s" httpd-port
-                       (url-encode-url path)))
+                       (url-hexify-string
+                        path (cons ?/ url-unreserved-chars))))
           (error
            (setq seml-httpd-serve-mode nil)
            (signal (car err) (cdr err)))))
