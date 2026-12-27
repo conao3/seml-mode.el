@@ -6,375 +6,101 @@
 
 #+html: <p align="center"><a href="https://github.com/conao3/seml-mode.el/actions/workflows/test.yml"><img src="https://github.com/conao3/seml-mode.el/actions/workflows/test.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/seml-mode.el" alt="License: GPL-3.0"></a> <a href="seml-mode.el"><img src="https://img.shields.io/badge/Emacs-27.1%2B-7F5AB6" alt="Emacs 27.1+"></a> <a href="https://github.com/conao3/seml-mode.el/releases"><img src="https://img.shields.io/github/v/tag/conao3/seml-mode.el" alt="Latest tag"></a> <a href="https://github.com/conao3/seml-mode.el/stargazers"><img src="https://img.shields.io/github/stars/conao3/seml-mode.el?style=flat" alt="GitHub stars"></a></p>
 
-#+html: <p align="center"><a href="#overview">Overview</a> | <a href="#installation">Installation</a> | <a href="#api-reference">API Reference</a> | <a href="#contributing">Contributing</a> | <a href="#license">License</a></p>
+#+html: <p align="center"><a href="#quick-start">Quick Start</a> | <a href="#syntax-example">Syntax Example</a> | <a href="#features">Features</a> | <a href="#documentation">Documentation</a> | <a href="#license">License</a></p>
 
 #+html: <h1>seml-mode.el</h1>
 
-* Overview
+Authoring HTML by hand means balancing verbose closing tags and giving up structural Lisp editing. =seml-mode.el= lets you write HTML as Emacs Lisp S-expressions (SEML) with Jade/Pug-style =#id.class= shorthand, programmatic Elisp templating, and a dependency-free HTML renderer.
 
-seml-mode.el provides a major mode for editing SEML (S-Expression Markup Language) files. SEML lets you write HTML using familiar Lisp S-expressions instead of angle brackets.
-
-The two files below represent the same structure. SEML is concise and intuitive for Lisp users:
+HTML:
 
 #+begin_src html
-  <!DOCTYPE html>
-  <html lang="en">
-    <head>
-      <meta charset="utf-8"/>
-      <title>sample page</title>
-      <link rel="stylesheet" href="sample1.css"/>
-    </head>
-    <body>
-      <h1>sample</h1>
-      <p>
-        text sample
-      </p>
-    </body>
-  </html>
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8"/>
+    <title>sample page</title>
+    <link rel="stylesheet" href="sample1.css"/>
+  </head>
+  <body>
+    <h1>sample</h1>
+    <p>text sample</p>
+  </body>
+</html>
 #+end_src
 
+Equivalent SEML:
+
 #+begin_src seml
-  '(html ((lang . "en"))
-    (head nil
-      (meta ((charset . "utf-8")))
-      (title nil "sample page")
-      (link ((rel . "stylesheet") (href . "sample1.css"))))
-    (body nil
-      (h1 nil "sample")
-      (p nil "text sample")))
+'(html ((lang . "en"))
+  (head nil
+    (meta ((charset . "utf-8")))
+    (title nil "sample page")
+    (link ((rel . "stylesheet") (href . "sample1.css"))))
+  (body nil
+    (h1 nil "sample")
+    (p nil "text sample")))
 #+end_src
 
 [[https://raw.githubusercontent.com/conao3/files/master/blob/seml-mode.el/simple-seml.png]]
 
-SEML templates can use Emacs Lisp to generate dynamic content. Commands that
-render SEML source evaluate Lisp, including imported templates. Only render or
-preview trusted files. Converting an HTML region to SEML does not evaluate Lisp.
+* Quick Start
+
+Requires Emacs 27.1+. Editing and rendering SEML need no external packages. Importing HTML requires Emacs built with =libxml= support. Optional features load on demand: =htmlize= (for =seml-htmlize=), =simple-httpd= (for =seml-httpd-serve-mode=), and =impatient-mode= (for live preview).
+
+#+begin_src emacs-lisp
+;; With leaf
+(leaf seml-mode :ensure t)
+
+;; Or with use-package
+(use-package seml-mode :ensure t)
+#+end_src
+
+Open any =.seml= file (=seml-mode= activates automatically) and run =M-x seml-render-buffer= to preview the rendered HTML in a read-only buffer (=C-u M-x seml-render-buffer= prepends =<!DOCTYPE html>=). Rendering SEML evaluates Emacs Lisp, including imported templates, so only render or preview trusted files. Converting HTML to SEML does not evaluate Lisp.
+
+* Syntax Example
+
+Every element has the form =(TAG ATTRS VALUE...)=, where =ATTRS= accepts dotted pairs =(ATTR . VALUE)= or Jade/Pug shorthand =#id.class1.class2=:
+
+#+begin_src emacs-lisp
+(seml-encode-sexp-from-seml '(h1 ("#header.class1.class2") "sample"))
+;; => "<h1 id=\"header\" class=\"class1 class2\">sample</h1>"
+
+;; Generate elements dynamically with backquote and Elisp:
+(seml-encode-sexp-from-seml
+ `(ul nil
+      ,@(mapcar (lambda (x) `(li nil ,(format "item-%s" x)))
+                (number-sequence 1 5))))
+#+end_src
 
 [[https://raw.githubusercontent.com/conao3/files/master/blob/seml-mode.el/complex-seml.png]]
 
-** SEML Syntax
+* Features
 
-The basic syntax is straightforward:
+- Major mode derived from =emacs-lisp-mode= with HTML5 tag highlighting and SEML indentation
+- Bidirectional conversion between HTML and SEML for regions, strings, buffers, and files
+- Dependency-free HTML renderer (=seml-render-buffer=) plus optional live browser preview (=seml-impatient-mode=, =seml-httpd-serve-mode=)
+- XPath-like tree queries (=seml-xpath=, =seml-xpath-single=, =seml-xpath-without-top=)
+- Syntax-highlighted HTML generation via =seml-htmlize= and template imports via =seml-import=
 
-#+begin_src emacs-lisp
-  (TAG ATTRS VALUE...)
+* Documentation
+
+See [[docs/api.org][docs/api.org]] for the full API reference (customizable variables, HTML5/void tag lists, =with-seml-elisp=, encode/decode/replace functions, XPath queries, and =seml-htmlize= examples).
+
+Related project: [[https://github.com/conao3/leaf-browser.el][leaf-browser.el]].
+
+* Development
+
+Run byte-compilation, =package-lint=, =checkdoc=, and the test suite:
+
+#+begin_src shell
+make check
+# Offline when dependencies exist under .elpa/<Emacs version>/:
+SEML_OFFLINE=1 make check
 #+end_src
 
-- =TAG= is a symbol representing an HTML tag name
-- =ATTRS= is a list of attributes as dotted pairs =(ATTR . VALUE)=
-  - Attributes also support Jade/Pug-style shorthand like =#id.class1.class2=
-  - The id must come first if specified, and classes are separated by =.=
-- =VALUE= is a string or another nested SEML expression
-
-#+begin_src emacs-lisp
-  (cort-deftest seml-mode:/simple-jade
-    (:string= (seml-encode-sexp-from-seml '(h1 ("#header.class1.class2") "sample"))
-              "<h1 id=\"header\" class=\"class1 class2\">sample</h1>"))
-
-  (cort-deftest seml-mode:/simple-jade2
-    (:string= (seml-encode-sexp-from-seml '(h1 ("#header.class1") "sample"))
-              "<h1 id=\"header\" class=\"class1\">sample</h1>"))
-
-  (cort-deftest seml-mode:/simple-jade3
-    (:string= (seml-encode-sexp-from-seml '(h1 ("class1") "sample"))
-              "<h1 class=\"class1\">sample</h1>"))
-#+end_src
-
-*** Dynamic Content Example
-
-Since SEML is just Elisp, you can generate content programmatically. Pass any SEML list to the decoder:
-
-#+begin_src emacs-lisp
-  (cort-deftest seml-mode:/simple-ul
-    (:string= (seml-encode-sexp-from-seml
-               `(ul nil
-                    ,@(mapcar (lambda (x)
-                               `(li nil ,(format "item-%s" x)))
-                             (number-sequence 1 5))))
-              "<ul>
-  <li>item-1</li>
-  <li>item-2</li>
-  <li>item-3</li>
-  <li>item-4</li>
-  <li>item-5</li>
-</ul>"))
-#+end_src
-
-You can use any function that returns a list.
-
-* Installation
-
-Requires Emacs 27.1 or later. Editing SEML and rendering it to HTML
-need no other packages. Importing HTML requires Emacs built with libxml support.
-
-Install =htmlize= for =seml-htmlize= (syntax-highlighted code), =simple-httpd=
-for =seml-httpd-serve-mode=, or =impatient-mode= for live preview. These
-packages load only when you use the corresponding feature.
-
-** From MELPA
-
-#+begin_src emacs-lisp
-  ;; Using package.el
-  (package-install 'seml-mode)
-
-  ;; Using use-package
-  (use-package seml-mode
-    :ensure t)
-
-  ;; Using leaf.el
-  (leaf seml-mode
-    :ensure t)
-#+end_src
-
-** Manual Installation
-
-Add this package to your =load-path= and require it:
-
-#+begin_src emacs-lisp
-  (add-to-list 'load-path
-               (locate-user-emacs-file "site-lisp/seml-mode.el"))
-  (require 'seml-mode)
-#+end_src
-
-** Note
-
-The mode automatically activates for =.seml= files. For custom extensions, add:
-
-#+begin_src emacs-lisp
-  (add-to-list 'auto-mode-alist '("\\.seml\\'" . seml-mode))
-  (add-to-list 'interpreter-mode-alist '("seml" . seml-mode))
-#+end_src
-
-* API Reference
-
-** Customizable Variables
-
-- =seml-mode-hook=
-- =seml-import-dir=
-- =seml-html-preserve-whitespace= - Preserve whitespace between block
-  elements during import and omit automatic indentation during rendering.
-  By default, conversion formats block-only content and leaves mixed
-  text, comments, and whitespace-sensitive elements alone.
-
-** Constants
-
-- =seml-mode-keywords= - Supported HTML5 tags:
-
-  #+begin_src emacs-lisp
-    (defconst seml-mode-keywords
-      '(html
-        head title base link meta style
-        script noscript
-        body section nav article aside hgroup header footer address
-        h1 h2 h3 h4 h5 h6
-        p hr pre blockquote backquote ol ul li
-        dl dt dd figure figcaption div main
-        a em strong small s cite q dfn addr time code var
-        samp kbd sub sup i b mark ruby rt rp bdo rpbdo span br wbr
-        ins del
-        img iframe embed object param
-        video audio source canvas map area
-        table caption colgroup col tbody thead tfoot tr td th
-        form fieldset legend label input button select
-        datalist optgroup option textarea keygen output progress meter
-        details summary command menu dialog template slot search track picture
-
-        ;; libxml-parse keywords
-        comment top))
-  #+end_src
-
-- =seml-html-single-tags= - HTML void elements:
-
-  #+begin_src emacs-lisp
-    (defconst seml-html-single-tags
-      '(area base br col embed hr img input link meta param source track wbr))
-  #+end_src
-
-** Macros
-
-- =with-seml-elisp= - Evaluate Elisp without returning a value to SEML.
-  Use =,@(with-seml-elisp (sexp) (sexp) ...)= when you need to execute Elisp
-  that should not contribute to the SEML output.
-
-** Functions
-
-*** Encode Functions (HTML to SEML)
-
-- =(seml-encode-region-from-html pointmin pointmax)=
-- =(seml-encode-string-from-html str)=
-- =(seml-encode-buffer-from-html &optional buf)=
-- =(seml-encode-file-from-html filepath)=
-
-*** Decode Functions (SEML to HTML)
-
-- =(seml-encode-region-from-seml start end &optional doctype)=
-- =(seml-encode-sexp-from-seml sexp &optional doctype)=
-- =(seml-encode-string-from-seml str &optional doctype)=
-- =(seml-encode-buffer-from-seml &optional buf doctype)=
-- =(seml-encode-file-from-seml filepath &optional doctype)=
-
-*** Region Replace Functions
-
-- =(seml-replace-region-from-html)=
-- =(seml-replace-region-from-seml)=
-
-To render without replacing anything, run =M-x seml-render-buffer= from a
-trusted SEML buffer. This opens a read-only HTML buffer and refreshes it the
-next time you run the command. Use =C-u M-x seml-render-buffer= to prepend
-=<!DOCTYPE html>=. It does not start an HTTP server.
-
-The HTML importer follows libxml's HTML parser, which may insert =html= or
-=body= elements, normalize names and entities, or discard whitespace before
-SEML sees it. Conversion is not a byte-for-byte HTML round trip, even with
-=seml-html-preserve-whitespace= enabled.
-
-*** Live Refresh
-
-- =(seml-impatient-mode)= - Enable live browser preview as you edit.
-- =(seml-httpd-serve-mode)= - Serve rendered HTML from the current buffer.
-
-*** Utility Functions
-
-- =(seml-indent-function indent-point state)=
-- =(seml-to-string sexp)=
-- =(seml-pp sexp &optional stream return-p)=
-
-- =(seml-xpath xpath sexp &optional without-top)= - Navigate SEML with XPath-like paths:
-
-  #+begin_src emacs-lisp
-    (cort-deftest seml-test:simple-xpath
-      (:equal
-       (seml-xpath '(html head link)
-                   '(html ((lang . "en"))
-                          (head nil
-                                (meta ((charset . "utf-8")))
-                                (title nil
-                                       "sample page")
-                                (link ((rel . "stylesheet") (href . "sample1.css")))
-                                (link ((rel . "stylesheet") (href . "sample2.css"))))
-                          (body nil
-                                (h1 nil
-                                    "sample")
-                                (p nil
-                                   "sample"
-                                   "text sample"))))
-       '((link
-          ((rel . "stylesheet")
-           (href . "sample1.css")))
-         (link
-          ((rel . "stylesheet")
-           (href . "sample2.css"))))))
-  #+end_src
-
-- =(seml-xpath-single xpath sexp &optional without-top)= - Return first matching element:
-
-  #+begin_src emacs-lisp
-    (cort-deftest seml-test:/simple-xpath-single
-      (:equal
-       (seml-xpath-single '(html body)
-         '(html ((lang . "en"))
-                (head nil
-                      (meta ((charset . "utf-8")))
-                      (title nil
-                             "sample page")
-                      (link ((rel . "stylesheet") (href . "sample1.css")))
-                      (link ((rel . "stylesheet") (href . "sample2.css"))))
-                (body nil
-                      (h2 nil "sample-1")
-                      (h2 nil "sample-2")
-                      (h2 nil "sample-3")
-                      (p nil
-                         "sample"
-                         "text sample"))))
-       '(body nil
-              (h2 nil "sample-1")
-              (h2 nil "sample-2")
-              (h2 nil "sample-3")
-              (p nil
-                 "sample"
-                 "text sample"))))
-  #+end_src
-
-- =(seml-xpath-without-top xpath sexp)= - Return matches without the top element:
-
-  #+begin_src emacs-lisp
-    (cort-deftest seml-test:/simple-xpath-without-top
-      (:equal
-       (seml-xpath '(html body h2)
-         '(html ((lang . "en"))
-                (head nil
-                      (meta ((charset . "utf-8")))
-                      (title nil
-                             "sample page")
-                      (link ((rel . "stylesheet") (href . "sample1.css")))
-                      (link ((rel . "stylesheet") (href . "sample2.css"))))
-                (body nil
-                      (h2 nil "sample-1")
-                      (h2 nil "sample-2")
-                      (h2 nil "sample-3")
-                      (p nil
-                         "sample"
-                         "text sample")))
-         t)
-       '(("sample-1")
-         ("sample-2")
-         ("sample-3"))))
-  #+end_src
-
-- =(seml-xpath-single-without-top xpath sexp)=
-
-- =(seml-htmlize majormode codestr &optional noindentp formatfn)= - Generate SEML with syntax highlighting:
-
-  #+begin_src emacs-lisp
-    (cort-deftest seml-mode:/simple-htmlize
-      (:equal (seml-htmlize 'emacs-lisp-mode "(leaf real-auto-save
-      :ensure t
-      :custom ((real-auto-save-interval . 0.3))
-      :commands real-auto-save-mode
-      :hook (find-file-hook . real-auto-save-mode))")
-              '(pre nil "
-    ("
-                    (span ((class . "keyword")) "leaf")
-                    " real-auto-save
-      "
-                    (span ((class . "builtin")) ":ensure")
-                    " t
-      "
-                    (span ((class . "builtin")) ":custom")
-                    " ((real-auto-save-interval . 0.3))
-      "
-                    (span ((class . "builtin")) ":commands")
-                    " real-auto-save-mode
-      "
-                    (span ((class . "builtin")) ":hook")
-                    " (find-file-hook . real-auto-save-mode))")))
-  #+end_src
-
-- =(seml-import path)=
-- =(seml-expand-url path baseurl)=
-
-*** Major Mode
-
-- =(seml-mode)=
-
-* Related Projects
-
-- [[https://github.com/conao3/leaf-browser.el][leaf-browser.el]] - Web browser frontend for Emacs customize-mode with [[https://github.com/conao3/leaf.el][leaf.el]]
-
-* Contributing
-
-Run =make check= to byte-compile the package, run package-lint and checkdoc,
-and run the test suite. With =package-lint=, =htmlize=, =impatient-mode=,
-and its dependency =simple-httpd= already available under
-=.elpa/<Emacs version>/=, use =SEML_OFFLINE=1 make check= to prevent package
-archive access. Use =make check EMACS=/path/to/emacs= to select a version.
-
-Contributions are welcome. Please feel free to submit issues and pull requests on GitHub.
+Select another Emacs binary with =EMACS=/path/to/emacs=.
 
 * License
 
-GPLv3. See [[https://github.com/conao3/seml-mode.el/blob/master/LICENSE][LICENSE]] for details.
-
-* Author
-
-Naoya Yamashita ([[https://github.com/conao3][conao3]])
+GPL-3.0. See [[LICENSE][LICENSE]] for details. Copyright (C) conao3.
